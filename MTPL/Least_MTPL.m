@@ -3,7 +3,13 @@ function [theta, STATS, A, B, G] = Least_MTPL(X,Y,S,lambda1,lambda2,lambda3,numK
 % X{t}: d-by-n, Y{t}: n responses, S{t}: n-by-n nonnegative adjacency.
 % theta{t} = (A+B{t}) * (G{t}(:,1) + G{t}(:,2:end)).
 % Penalties in order: squared Frobenius, network fusion, entrywise l1.
-% init=0 random, 1 ridge, 2 graph-component ridge. Modes: full/global/local.
+% init=0 random, 1 ridge, 2 graph-component ridge, 3 local residual ridge.
+% init=3 uses at most localWindow training neighbors plus distance ties
+% to seed each personalized model with a weighted ridge residual fit.
+% Its localRidge regularizer affects the start only. No test data enter
+% training. The model, graph, loss and subsequent updates are unchanged.
+% opts.keepStart saves initial training parameters in STATS.initialTheta.
+% Modes: full/global/local.
 if nargin<8, opts=struct(); end
 timer=tic;
 o = defaults(opts);
@@ -29,6 +35,13 @@ end
 [A,B,G]=initial(X,Y,E,d,K,o);
 polish=o.init==2 && all(cellfun(@(e) ~isempty(e.block),E));
 if polish, [A,B,G]=balance(A,B,G,E,ll); end
+initialTime=toc(timer);
+if o.keepStart
+    initialTheta=cell(T,1);
+    for t=1:T
+        initialTheta{t}=(A+B{t})*(G{t}(:,1)+G{t}(:,2:end));
+    end
+end
 F=zeros(o.nIterOut+1,1);
 F(1)=objective(X,Y,E,A,B,G,ll);
 for it=1:o.nIterOut
@@ -49,12 +62,14 @@ for it=1:o.nIterOut
 end
 theta=cell(T,1);
 for t=1:T, theta{t}=(A+B{t})*(G{t}(:,1)+G{t}(:,2:end)); end
-STATS=struct('Fval',F(1:it+1),'nIter',it,'time',toc(timer),'mode',o.mode);
+STATS=struct('Fval',F(1:it+1),'nIter',it,'time',toc(timer),'mode',o.mode,'initialTime',initialTime);
+if o.keepStart, STATS.initialTheta=initialTheta; end
 end
 
 function o=defaults(o)
 s=struct('nIterOut',60,'nIterIn',30,'nIterGraph',2,'absTol',1e-5,...
     'init',1,'flagEta','line','eta',1e-5,'seed',0,'dbFlag',false,...
+    'localWindow',192,'localRidge',.25,'keepStart',false,...
     'mode','full','maxDirect',500,'cgSteps',40,'ridge',0.1,'smooth',1e-6);
 names=fieldnames(s);
 for j=1:numel(names)
@@ -62,7 +77,13 @@ for j=1:numel(names)
 end
 v=[o.nIterOut,o.nIterIn,o.nIterGraph,o.cgSteps];
 assert(all(isfinite(v)) && all(v>=1 & v==fix(v)) && o.absTol>=0);
-assert(any(o.init==[0 1 2]) && any(strcmp(o.mode,{'full','global','local'})));
+assert(any(o.init==[0 1 2 3]) && any(strcmp(o.mode,{'full','global','local'})));
+if o.init==3
+    assert(isscalar(o.localWindow) && isfinite(o.localWindow) && o.localWindow>=1 ...
+        && o.localWindow==fix(o.localWindow),'localWindow must be a positive integer.');
+    assert(isscalar(o.localRidge) && isfinite(o.localRidge) && o.localRidge>0,...
+        'localRidge must be positive.');
+end
 assert(any(strcmp(o.flagEta,{'fixed','line'})) && o.eta>0 && o.smooth>0 && o.ridge>0);
 end
 
@@ -82,6 +103,11 @@ else
     for t=1:T
         e=E{t}; n=e.n;
         H=W(:,t); id=ones(1,n);
+        if o.init==3 && ~strcmp(o.mode,'global')
+            [C,G{t}]=local_start(X{t},Y{t},W(:,t),K,o);
+            B{t}=C-A;
+            continue
+        end
         if o.init==2 && ~isempty(e.block)
             id=e.block.id; H=zeros(d,max(id));
             for c=1:size(H,2)
@@ -125,6 +151,55 @@ function w=ridgeFit(X,y,reg)
 [d,n]=size(X);
 if d<=n, w=(X*X'+reg*eye(d))\(X*y');
 else, w=X*((X'*X+reg*eye(n))\y'); end
+end
+
+function [C,G]=local_start(X,y,w,K,o)
+% Around each training point, fit a correction to the global ridge fit.
+% The Gaussian at the last included neighbor has weight exp(-4).
+% Track only a block of distances, independently of the number of tasks.
+[d,n]=size(X); q=min(n,o.localWindow);
+res=y-w'*X;
+H=zeros(d,n);
+xx=sum(X.^2,1);
+% For short feature vectors one matrix multiply assembles every local
+% normal equation in a block. Limit cached moments to 16 MiB of doubles.
+batch=d<=q && d*(d+1)*n<=2^21 && n<=6*q;
+if batch
+    gram=reshape(reshape(X,d,1,n).*reshape(X,1,d,n),d*d,n);
+    moments=[gram; X.*res]; clear gram
+    R=o.localRidge*eye(d);
+end
+block=max(1,min(256,floor(2^18/n)));
+for lo=1:block:n
+    idx=lo:min(n,lo+block-1);
+    D=max(0,xx'+xx(idx)-2*(X'*X(:,idx)));
+    D(sub2ind(size(D),idx,1:numel(idx)))=0;
+    sorted=sort(D,1);
+    cut=sorted(q,:); tol=32*eps(max(1,xx(idx)));
+    if batch
+        weights=exp(-4*D./max(cut,tol));
+        weights(D>cut+tol)=0;
+        M=moments*weights;
+        for j=1:numel(idx)
+            H(:,idx(j))=w+(reshape(M(1:d*d,j),d,d)+R)\M(d*d+1:end,j);
+        end
+    else
+        for j=1:numel(idx)
+            near=find(D(:,j)<=cut(j)+tol(j));
+            weights=exp(-2*D(near,j)'/max(cut(j),tol(j)));
+            U=X(:,near).*weights;
+            H(:,idx(j))=w+ridgeFit(U,res(near).*weights,o.localRidge);
+        end
+    end
+end
+% Balance the two factors of the truncated SVD. For fixed totals, a
+% coordinatewise median of [0, totals] minimizes the joint L1 penalty.
+[U,D,V]=svd(H,'econ'); r=min([K,d,n]);
+scale=sqrt(diag(D(1:r,1:r)));
+C=zeros(d,K); C(:,1:r)=U(:,1:r).*scale';
+Z=zeros(K,n); Z(1:r,:)=scale.*V(:,1:r)';
+g=median([zeros(K,1),Z],2);
+G=[g,Z-g];
 end
 
 function G=coefficients(Q,y,G,e,l2,l3,o)

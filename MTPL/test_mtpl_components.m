@@ -31,7 +31,8 @@ check_fit(theta,st,A,B,G,X,y,S,1);
 o.init=1;
 [~,st1]=Least_MTPL(X,y,S,1,1,.01,2,o);
 assert(norm(st.Fval-st1.Fval,inf)<1e-8);
-fprintf('MTPL component checks passed.\n');
+test_local_residual();
+fprintf('MTPL component and local residual checks passed.\n');
 end
 
 function check_fit(theta,st,A,B,G,X,y,S,l)
@@ -49,4 +50,42 @@ for t=1:numel(X)
     end
 end
 assert(abs(total-st.Fval(end))<1e-8*max(total,1));
+end
+
+function test_local_residual()
+% Check weighted normal equations independently. K=d reconstructs every
+% initial column exactly. Exercise the batched and dual solve branches.
+X={[0 0 1 2 3 4 5 6;ones(1,8)], ...
+    [0 0 2 3 1;1 1 0 2 1;1 1 2 1 2;ones(1,5)]};
+Y={[1 3 1 2 4 -2 1 3],[2 -1 4 5 3]}; window=[3 2];
+for t=1:2
+    U=X{t}; y=Y{t}; [d,n]=size(U);
+    o=struct('init',3,'localWindow',window(t),'localRidge',.2,...
+        'ridge',.03,'nIterOut',3,'nIterIn',4,'nIterGraph',1,'keepStart',true);
+    S={diag(1:n-1,1)};
+    prior=rng;
+    [theta,st,A,B,G]=Least_MTPL({U},{y},S,1,.1,.01,d,o);
+    assert(isequal(prior,rng));
+    check_fit(theta,st,A,B,G,{U},{y},S,.1);
+    w=(U*U'+o.ridge*eye(d))\(U*y');
+    for i=1:n
+        distances=sum((U-U(:,i)).^2,1);
+        sorted=sort(distances); cut=sorted(window(t));
+        weights=exp(-4*distances/max(cut,eps));
+        weights(distances>cut)=0;
+        Z=diag(weights);
+        expected=w+(U*Z*U'+o.localRidge*eye(d))\(U*Z*(y'-U'*w));
+        assert(norm(expected-st.initialTheta{1}(:,i))<1e-9);
+    end
+    % Duplicate train features remain tied even when the kernel radius is zero.
+    assert(norm(st.initialTheta{1}(:,1)-st.initialTheta{1}(:,2))<1e-9);
+    for mode={'global','local'}
+        o.mode=mode{1}; o.keepStart=false;
+        [theta,st,A,B,G]=Least_MTPL({U},{y},S,1,.1,.01,d,o);
+        assert(~isfield(st,'initialTheta'));
+        check_fit(theta,st,A,B,G,{U},{y},S,.1);
+        if strcmp(o.mode,'global'), assert(nnz(G{1}(:,2:end))==0);
+        else, assert(nnz(G{1}(:,1))==0); end
+    end
+end
 end
