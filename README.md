@@ -27,6 +27,16 @@ sarcos_demo('results/sarcos_demo.csv')
 
 The synthetic demos write fresh CSV files under `results/`. They use the supplied training graphs, which already contain group information. The SARCOS demo selects hyperparameters on the validation split, combines training and validation observations, then evaluates both models and ridge regression on the same held-out samples. Linear and quadratic feature maps have separate results.
 
+## Additional validation and acceleration
+
+The [updated experiment guide](bench/REFINEMENT.md) includes a local ridge start for MTPL, optional fused-component updates for MMTPL, and independent validation of the global and local ablations. It explains the matched splits, training-only preprocessing and timing controls. The original APIs and demo commands remain available.
+
+```matlab
+addpath('MTPL', 'MMTPL', 'bench')
+mtpl_sarcos('results/mtpl_sarcos.csv')
+mmtpl_support('results')
+```
+
 ## Fit new tasks
 
 Each cell of `X` is a features-by-observations training matrix. The matching `Y` cell is a vector. Each cell of `Q` contains query features for the corresponding task. Fit any input transformations on the training rows and apply those transformations to the queries. Append a constant row if fitting an intercept.
