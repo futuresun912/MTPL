@@ -23,6 +23,9 @@ def write(name, rows):
 
 
 def targets():
+    if not all((ROOT / f).exists() for f in ('ijcai_table2.csv','pr_table2.csv')):
+        from repeated import SETS
+        return {(m,d,k):math.nan for m,names in SETS.items() for d in names for k in METRICS}
     t = {(r['method'],r['dataset'],r['metric'].lower()):float(r['mean'])
          for r in read('ijcai_table2.csv')}
     for r in read('pr_table2.csv'):
@@ -41,6 +44,8 @@ def collect(src, out):
 
 
 def summarize():
+    if not (ROOT/'holdouts.csv').exists():
+        raise SystemExit('Generate holdouts.csv with python bench/run_holdouts.py first.')
     observed = defaultdict(list)
     for r in read('holdouts.csv'):
         assert float(r['initial'])+1e-7>=float(r['final'])
@@ -59,7 +64,8 @@ def summarize():
         progress.append(dict(method=method,dataset=dataset,metric=metric,reference=ref,
                         observed=mean(data),sd=stdev(data),gap=mean(data)-ref,
                         omitted_task_splits=missing,note=note,
-                        comparison='uncertain' if note else ('met' if mean(data)<=ref else 'above')))
+                        comparison=('no reference' if not math.isfinite(ref) else
+                                    'uncertain' if note else ('met' if mean(data)<=ref else 'above'))))
     write('table2_comparison.csv',progress)
     ablations = []
     for (method,dataset,cap,part),rows in sorted(observed.items()):

@@ -33,8 +33,10 @@ from datasets import load
 
 def summarize(results, reference):
     """Aggregate over matched seeds. Gaps are signed (new minus published)."""
-    with Path(reference).open(newline="") as f:
-        table = {(r["dataset"], int(r["ntrain"])): r for r in csv.DictReader(f)}
+    table = {}
+    if Path(reference).is_file():
+        with Path(reference).open(newline="") as f:
+            table = {(r["dataset"], int(r["ntrain"])): r for r in csv.DictReader(f)}
     pairs = defaultdict(lambda: {1.0: {}, .5: {}})
     with Path(results).open(newline="") as f:
         for r in csv.DictReader(f):
