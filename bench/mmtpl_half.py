@@ -11,6 +11,15 @@ candidates, a short solver budget, and a graph-size-dependent lambda are
 specified in mmtpl_half_run.m. The outputs report the signed difference
 between the new and published means. Smaller RMSE is better.
 
+The optional --adaptive protocol calibrates fusion strength at a common
+training-only warm start. The validation budget and initialization grid are
+the same for both exponents. In the resulting CSV a zero in the ridge
+column requests per-task leave-one-out estimates on the training design.
+The lambdaGraph column records the actual coefficient of Eq. (12).
+Use a separate output file for this protocol.
+
+    python bench/mmtpl_half.py --adaptive --start 51500 --out results/adaptive.csv
+
 Temporary MAT files transfer source arrays to the MATLAB implementation.
 Only the train rows determine means, scales, initialization and graph.
 """
@@ -96,6 +105,8 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("results/mmtpl_half.csv"))
     parser.add_argument("--validation-only", action="store_true")
     parser.add_argument("--append", action="store_true")
+    parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument("--reference", type=Path, help="Optional published Table 4 CSV")
     args = parser.parse_args()
     if args.repeats < 1 or min(args.sizes) < 1 or len(set(args.sizes)) != len(args.sizes):
         parser.error("Positive repeats and distinct positive sizes required")
@@ -121,12 +132,12 @@ def main():
         env = dict(os.environ, MMTPL_INPUT=work, MMTPL_OUTPUT=str(output.resolve()))
         action = "true" if args.validation_only else "false"
         code = ("addpath('bench'); mmtpl_half_run(getenv('MMTPL_INPUT'),"
-                f"getenv('MMTPL_OUTPUT'),{action},{args.start});")
+                f"getenv('MMTPL_OUTPUT'),{action},{args.start},{int(args.adaptive)});")
         run([args.octave, "--quiet", "--eval", code], check=True, env=env, cwd=root)
         if args.append:
             append_rows(args.out, output)
     if not args.validation_only:
-        print(summarize(args.out, root / "results/pr_table4.csv"))
+        print(summarize(args.out, args.reference or root / "results/pr_table4.csv"))
 
 
 if __name__ == "__main__":

@@ -50,6 +50,8 @@ class Graph:
         self.n, self.d = self.x.shape
         self.T = len(xs)
         ns = np.array(list(map(len, xs)))
+        # Small equal-length tasks can use one strided batched multiply.
+        self.equal = bool(np.all(ns == ns[0]))
         self.start = ns.cumsum()-ns
         self.task = np.repeat(np.arange(self.T), ns)
         self.R = sp.csr_matrix((np.ones(self.n), self.task, np.arange(self.n+1)),
@@ -105,12 +107,13 @@ class Params:
 def start(g, p, initial_slopes=None):
     """Training-only shrinkage initialization with an optional local residual."""
     x, y, d = g.x, g.y, g.d
-    reg = np.eye(d)
-    reg[-1,-1] = .01
-    base = np.linalg.solve(x.T@x + p.ridge*reg, x.T@y) * p.share
-    w = np.stack([base + np.linalg.solve(a.T@a + p.ridge*reg, a.T@(b-a@base))
-                  for a,b in zip(g.xs, g.ys)])
-    if initial_slopes is not None:
+    if initial_slopes is None:
+        reg = np.eye(d)
+        reg[-1,-1] = .01
+        base = np.linalg.solve(x.T@x + p.ridge*reg, x.T@y) * p.share
+        w = np.stack([base + np.linalg.solve(a.T@a + p.ridge*reg, a.T@(b-a@base))
+                      for a,b in zip(g.xs, g.ys)])
+    else:
         w = np.asarray(initial_slopes, dtype=float)
         if w.shape != (g.T,d) or not np.isfinite(w).all():
             raise ValueError("Bad initial slopes")
@@ -145,6 +148,8 @@ def start(g, p, initial_slopes=None):
 def design(g, a):
     if g.method == 'MMTPL':
         return g.x*a[g.task]
+    if g.equal:
+        return (g.x.reshape(g.T,-1,g.d)@a).reshape(g.n,-1)
     return np.vstack([x@b for x,b in zip(g.xs,a)])
 
 
@@ -167,13 +172,13 @@ def objective(g, a, f, p):
     return r@r+p.factor*factors(g,a)+p.l1*np.abs(f).sum()+p.fusion*(g.w@dist), dist
 
 
-def step_factors(g, a, f, p):
+def step_factors(g, a, f, p, rate=1.):
     u = combine(g,f)
     if g.method == 'MMTPL':
         z = g.x*u
         # A single step per feature preserves the l2,1 proximal map.
         den = np.max(g.R.T@(np.abs(z)*np.abs(z).sum(axis=1,keepdims=True)),axis=0)
-        eta = .5/np.maximum(den,1e-12)
+        eta = (.5*rate)/np.maximum(den,1e-12)
         for _ in range(p.inner):
             r = dot(z,a[g.task])-g.y
             v = a-2*eta*(g.R.T@(r[:,None]*z))
@@ -181,20 +186,46 @@ def step_factors(g, a, f, p):
     else:
         # Frobenius upper bound for each task's row-wise tensor design.
         den = np.add.reduceat(dot(g.x,g.x)*dot(u,u),g.start)+p.factor
-        eta = .5/np.maximum(den,1e-12)
+        eta = (.5*rate)/np.maximum(den,1e-12)
         for _ in range(p.inner):
             r = dot(design(g,a),u)-g.y
             common = a.sum(axis=0)/(g.T+1)
-            grad = np.stack([x.T@v for x,v in zip(g.xs,np.split(u*r[:,None],g.start[1:]))])
+            tmp = u*r[:,None]
+            if g.equal:
+                xt = g.x.reshape(g.T,-1,g.d).transpose(0,2,1)
+                grad = xt@tmp.reshape(g.T,-1,u.shape[1])
+            else:
+                grad = np.stack([x.T@v for x,v in zip(g.xs,np.split(tmp,g.start[1:]))])
             a = a-2*eta[:,None,None]*(grad+p.factor*(a-common))
     return a
 
 
-def fit(g,p,part='full',retry=True,initial_slopes=None):
+def parameters(g, a, f):
+    """Return sample-specific coefficients including their task-wide term."""
+    u = combine(g,f)
+    if g.method == 'MMTPL':
+        return u*a[g.task]
+    if g.equal:
+        return (u.reshape(g.T,-1,u.shape[1])@a.transpose(0,2,1)).reshape(g.n,g.d)
+    return np.vstack([h@b.T for h,b in zip(np.split(u,g.start[1:]),a)])
+
+
+def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=1.):
     """Return the learned sample parameters and exact objective trajectory."""
     if part not in ('full','global','local'):
         raise ValueError(part)
-    a,f = start(g,p,initial_slopes)
+    if not (0 < rate <= 1):
+        raise ValueError('Use a step fraction in (0, 1]')
+    if initial_pair is None:
+        a,f = start(g,p,initial_slopes)
+    else:
+        if initial_slopes is not None:
+            raise ValueError('Supply just one initialization')
+        a,f = (np.array(block,dtype=float,copy=True) for block in initial_pair)
+        expected = (g.T,g.d) if g.method == 'MMTPL' else (g.T,g.d,p.rank)
+        if (a.shape != expected or f.shape != (g.n+g.T,expected[-1])
+                or not np.isfinite(a).all() or not np.isfinite(f).all()):
+            raise ValueError('Bad initial factor pair')
     freeze = slice(0,0)
     if part == 'global':
         freeze = slice(g.T,None)
@@ -208,7 +239,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None):
         z = design(g,a)
         L,degree = g.laplacian(dist,p.fusion,p.smooth/(outer+1))
         den = 4*np.abs(z)*np.abs(z).sum(axis=1,keepdims=True)
-        eta = 1/np.maximum(np.vstack([g.R.T@den,den])+2*degree[:,None],1e-12)
+        eta = rate/np.maximum(np.vstack([g.R.T@den,den])+2*degree[:,None],1e-12)
         v = f
         for _ in range(p.inner):
             r = dot(z,combine(g,v))-g.y
@@ -216,7 +247,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None):
             b = v-eta*(np.vstack([g.R.T@grad,grad])+L@v)
             v = np.sign(b)*np.maximum(np.abs(b)-p.l1*eta,0)
             v[freeze] = 0
-        new = step_factors(g,a,v,p)
+        new = step_factors(g,a,v,p,rate)
         candidate, new_dist = objective(g,new,v,p)
         if not np.isfinite(candidate):
             raise FloatingPointError('Non-finite objective')
@@ -224,7 +255,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None):
         # proposal. Still minimize over factors at the old coefficients.
         if retry and candidate>hist[-1]:
             v = f
-            new = step_factors(g,a,v,p)
+            new = step_factors(g,a,v,p,rate)
             candidate, new_dist = objective(g,new,v,p)
         if not np.isfinite(candidate) or candidate > hist[-1]:
             break
@@ -233,12 +264,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None):
         tolerance = 1e-5 if g.method=='MTPL' else 1e-3
         if hist[-2]-candidate <= tolerance*hist[-2]:
             break
-    u = combine(g,f)
-    if g.method == 'MMTPL':
-        theta = u*a[g.task]
-    else:
-        theta = np.vstack([h@b.T for h,b in zip(np.split(u,g.start[1:]),a)])
-    return theta, np.asarray(hist)
+    return parameters(g,a,f), np.asarray(hist)
 
 
 def queries(g, test):

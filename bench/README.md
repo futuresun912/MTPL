@@ -1,5 +1,7 @@
 # Experiments
 
+For the additional solvers, improved warm starts, paired ablations and second set of splits, see [matched and fresh comparisons](REFINEMENT.md).
+
 Run commands from the repository root. The two MATLAB functions are the main implementations. The repeated holdouts use a separate vectorized Python implementation of the same two objectives with a short alternating gradient solver. Its iterates and initial values can differ from MATLAB. Training-only centering introduces an unpenalized task offset in the main Python runs.
 
 ## Offline MATLAB and Octave
