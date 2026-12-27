@@ -9,6 +9,11 @@ function [theta, STATS, A, B, G] = Least_MTPL(X,Y,S,lambda1,lambda2,lambda3,numK
 % Its localRidge regularizer affects the start only. No test data enter
 % training. The model, graph, loss and subsequent updates are unchanged.
 % opts.keepStart saves initial training parameters in STATS.initialTheta.
+% opts.warmSteps (default 0) adds preliminary alternating iterations.
+% All penalties start at opts.warmFraction (default .1) of target and
+% increase geometrically. STATS.warmFval scores each candidate at the
+% target penalties, starting at step 0. The best starts STATS.Fval.
+% STATS.warmTime is included in total time. nIter counts main steps only.
 % Modes: full/global/local.
 if nargin<8, opts=struct(); end
 timer=tic;
@@ -35,6 +40,24 @@ end
 [A,B,G]=initial(X,Y,E,d,K,o);
 polish=o.init==2 && all(cellfun(@(e) ~isempty(e.block),E));
 if polish, [A,B,G]=balance(A,B,G,E,ll); end
+warmTime=0; warmBestStep=0; warmFval=zeros(o.warmSteps+1,1);
+warmFval(1)=objective(X,Y,E,A,B,G,ll);
+if o.warmSteps>0
+    clockWarm=tic;
+    bestA=A; bestB=B; bestG=G;
+    for j=1:o.warmSteps
+        scale=o.warmFraction^((o.warmSteps-j+1)/o.warmSteps);
+        [A,B,G]=alternate(X,Y,E,A,B,G,scale*ll,o,polish);
+        % Compare on a common scale, never across different penalties.
+        warmFval(j+1)=objective(X,Y,E,A,B,G,ll);
+        if isfinite(warmFval(j+1)) && warmFval(j+1)<warmFval(warmBestStep+1)
+            bestA=A; bestB=B; bestG=G; warmBestStep=j;
+        end
+    end
+    A=bestA; B=bestB; G=bestG;
+    clear bestA bestB bestG
+    warmTime=toc(clockWarm);
+end
 initialTime=toc(timer);
 if o.keepStart
     initialTheta=cell(T,1);
@@ -43,18 +66,9 @@ if o.keepStart
     end
 end
 F=zeros(o.nIterOut+1,1);
-F(1)=objective(X,Y,E,A,B,G,ll);
+F(1)=warmFval(warmBestStep+1);
 for it=1:o.nIterOut
-    for t=1:T
-        Q=(A+B{t})'*X{t};
-        if o.init==2 && ~isempty(E{t}.block) && ~strcmp(o.mode,'global')
-            [G{t},fused]=pooled(Q,Y{t},G{t},E{t},ll,o);
-            if fused, continue; end
-        end
-        G{t}=coefficients(Q,Y{t},G{t},E{t},lambda2,lambda3,o);
-    end
-    [A,B]=bases(X,Y,G,A,B,lambda1,o);
-    if polish, [A,B,G]=balance(A,B,G,E,ll); end
+    [A,B,G]=alternate(X,Y,E,A,B,G,ll,o,polish);
     F(it+1)=objective(X,Y,E,A,B,G,ll);
     if ~isfinite(F(it+1)), error('MTPL:nonfinite','Non-finite objective'); end
     if o.dbFlag, fprintf('MTPL %d  %.10g\n',it,F(it+1)); end
@@ -63,18 +77,38 @@ end
 theta=cell(T,1);
 for t=1:T, theta{t}=(A+B{t})*(G{t}(:,1)+G{t}(:,2:end)); end
 STATS=struct('Fval',F(1:it+1),'nIter',it,'time',toc(timer),'mode',o.mode,'initialTime',initialTime);
+STATS.warmFval=warmFval; STATS.warmBestStep=warmBestStep; STATS.warmTime=warmTime;
 if o.keepStart, STATS.initialTheta=initialTheta; end
+end
+
+function [A,B,G]=alternate(X,Y,E,A,B,G,ll,o,polish)
+for t=1:numel(X)
+    Q=(A+B{t})'*X{t};
+    if o.init==2 && ~isempty(E{t}.block) && ~strcmp(o.mode,'global')
+        [G{t},fused]=pooled(Q,Y{t},G{t},E{t},ll,o);
+        if fused, continue; end
+    end
+    G{t}=coefficients(Q,Y{t},G{t},E{t},ll(2),ll(3),o);
+end
+[A,B]=bases(X,Y,G,A,B,ll(1),o);
+if polish, [A,B,G]=balance(A,B,G,E,ll); end
 end
 
 function o=defaults(o)
 s=struct('nIterOut',60,'nIterIn',30,'nIterGraph',2,'absTol',1e-5,...
     'init',1,'flagEta','line','eta',1e-5,'seed',0,'dbFlag',false,...
+    'warmSteps',0,'warmFraction',.1,...
     'localWindow',192,'localRidge',.25,'keepStart',false,...
     'mode','full','maxDirect',500,'cgSteps',40,'ridge',0.1,'smooth',1e-6);
 names=fieldnames(s);
 for j=1:numel(names)
     k=names{j}; if ~isfield(o,k), o.(k)=s.(k); end
 end
+assert(isnumeric(o.warmSteps) && isscalar(o.warmSteps) && isreal(o.warmSteps) && isfinite(o.warmSteps) && ...
+    o.warmSteps>=0 && o.warmSteps==fix(o.warmSteps),'warmSteps must be a nonnegative integer.');
+assert(isnumeric(o.warmFraction) && isscalar(o.warmFraction) && isreal(o.warmFraction) && o.warmFraction>0 && ...
+    o.warmFraction<=1,'warmFraction must be in (0,1].');
+o.warmSteps=double(o.warmSteps); o.warmFraction=double(o.warmFraction);
 v=[o.nIterOut,o.nIterIn,o.nIterGraph,o.cgSteps];
 assert(all(isfinite(v)) && all(v>=1 & v==fix(v)) && o.absTol>=0);
 assert(any(o.init==[0 1 2 3]) && any(strcmp(o.mode,{'full','global','local'})));
