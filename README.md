@@ -52,7 +52,7 @@ These settings illustrate the API. Choose regularization on a separate validatio
 
 - MTPL uses sparse graph reweighting, a direct row-wise tensor design for small basis updates and matrix-free conjugate gradients for large systems. The optional `init=2` exploits disconnected cliques and checks the original objective.
 - MMTPL uses edge-wise reweighting, diagonal majorization, accelerated proximal steps and factor rescaling. The optional `init=3` initializes from training graph components. Both methods accept `init=0` for seeded random starts.
-- The [experiment guide](bench/README.md) covers the independent batched Python implementations, paired ablations, nonlinear feature experiments, and upstream timing. See [data sources and split caveats](bench/DATASETS.md) and the [numerical results](results/README.md). Timings use equal iteration caps. Some published results and ablation conclusions remain unmatched.
+- The [experiment guide](bench/README.md) covers the independent batched Python implementations, paired ablations, nonlinear feature experiments, and upstream timing. See [data sources and split caveats](bench/DATASETS.md) and the [guide to local output files](results/README.md). Timings use equal iteration caps. Some published results and ablation conclusions remain unmatched.
 
 ## Provenance and citations
 
