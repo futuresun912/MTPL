@@ -4,6 +4,11 @@ function [theta, STATS, A, B] = Least_MMTPL(data, target, S, lambda1, lambda2, l
 %   In Wang, Fei & Sun (Pattern Recognition 2025), these are lambda3,1,2.
 %   S has one global node then n(t) local nodes per task. The graph term
 %   sums over ordered pairs as in equations (8) and (12).
+%   opts.warmSteps (default 0) adds preliminary alternating iterations.
+%   All penalties start at opts.warmFraction (default .1) of target and
+%   increase geometrically. STATS.warmFval scores each candidate at the
+%   target penalties, starting at step 0. The best starts STATS.Fval.
+%   STATS.warmTime is included in total time. nIter counts main steps only.
 %   opts.init = 0 original random, 1 original ridge + random, 2 ridge,
 %               3 graph-component ridge. opts.p in (0,1], default 1.
 %   Optional opts.initialA (d-by-T) and opts.initialB (d-by-(N+T))
@@ -22,11 +27,13 @@ function [theta, STATS, A, B] = Least_MMTPL(data, target, S, lambda1, lambda2, l
 %   In line mode an analytical diagonal bound replaces backtracking.
 %   STATS.terms columns are SSE and weighted A, graph, B penalties.
 %   STATS.work counts B proximal passes, graph reweights and A passes.
+%   STATS.warmWork gives these counts separately for the warm steps.
 %   STATS.converged denotes the relative objective tolerance only. The
 %   factorized problem is nonconvex and a stationary point is not guaranteed.
 if nargin < 7, opts = struct(); end
 clock0 = tic;
 cfg = struct('init',2,'p',1,'nIterIn',30,'nIterOut',1000,'nIterGraph',1,...
+    'warmSteps',0,'warmFraction',.1,...
     'absTol',1e-3,'dbFlag',false,'flagEta','line','eta',1e-5,'fixedA',false,...
     'cliqueMoves',false,'seed',0,'residual',0,'part','full','balance',true,'ridge',1e-2,'smooth',1e-3);
 fields = fieldnames(opts);
@@ -49,6 +56,11 @@ assert(isequal(size(S),[K K]),'S needs one global and n(t) local nodes per task'
 weights = [lambda1 lambda2 lambda3];
 assert(numel(weights)==3 && all(isfinite(weights)) && all(weights>=0),'Invalid regularization');
 assert(isscalar(cfg.p) && cfg.p>0 && cfg.p<=1,'p must be in (0,1]');
+assert(isnumeric(cfg.warmSteps) && isscalar(cfg.warmSteps) && isreal(cfg.warmSteps) && isfinite(cfg.warmSteps) && ...
+    cfg.warmSteps>=0 && cfg.warmSteps==fix(cfg.warmSteps),'warmSteps must be a nonnegative integer.');
+assert(isnumeric(cfg.warmFraction) && isscalar(cfg.warmFraction) && isreal(cfg.warmFraction) && cfg.warmFraction>0 && ...
+    cfg.warmFraction<=1,'warmFraction must be in (0,1].');
+cfg.warmSteps=double(cfg.warmSteps); cfg.warmFraction=double(cfg.warmFraction);
 counts = [cfg.nIterIn cfg.nIterOut cfg.nIterGraph];
 assert(all(isfinite(counts)) && all(counts>0 & counts==floor(counts)),'Invalid iteration limits');
 assert(all(isfinite([cfg.absTol cfg.smooth cfg.eta cfg.ridge])) && cfg.absTol>=0 && cfg.smooth>0 && cfg.eta>0 && cfg.ridge>0,'Invalid numerical parameters');
@@ -100,7 +112,23 @@ work = zeros(cfg.nIterOut,3);
 [hist(1),parts(1,:),dist] = evaluate(A,F);
 assert(isfinite(hist(1)),'Non-finite initial objective. Check scaling and p.');
 stop = false;
-for out = 1:cfg.nIterOut
+warmTime=0; warmBestStep=0; warmFval=zeros(cfg.warmSteps+1,1);
+warmFval(1)=hist(1); warmWork=zeros(cfg.warmSteps,3);
+if cfg.warmSteps>0
+    clockWarm=tic;
+    bestA=A; bestF=F; tiedStart=clique;
+end
+for pass = 1:cfg.warmSteps+cfg.nIterOut
+    out=pass-cfg.warmSteps;
+    if out<=0
+        % Take one outer step at each reduced penalty, reusing the sparse
+        % graph, distances, current factors and ordinary update code.
+        out=1;
+        scale=cfg.warmFraction^((cfg.warmSteps-pass+1)/cfg.warmSteps);
+        lambda1=weights(1)*scale; lambda2=weights(2)*scale; lambda3=weights(3)*scale;
+        [hist(1),parts(1,:)]=evaluate(A,F,dist);
+        work(1,:)=0;
+    end
     A0 = A; F0 = F;
     Z = X.*A(:,task);
     % A diagonal quadratic upper bound follows from weighted Cauchy-Schwarz.
@@ -244,6 +272,24 @@ for out = 1:cfg.nIterOut
             clique=false; stop=false;
         end
     end
+    if pass<=cfg.warmSteps
+        warmWork(pass,:)=work(1,:);
+        % Restore the target penalties before recording candidate scores.
+        lambda1=weights(1); lambda2=weights(2); lambda3=weights(3);
+        warmFval(pass+1)=evaluate(A,F,dist);
+        if isfinite(warmFval(pass+1)) && warmFval(pass+1)<warmFval(warmBestStep+1)
+            bestA=A; bestF=F; warmBestStep=pass;
+        end
+        if pass==cfg.warmSteps
+            A=bestA; F=bestF; bestA=[]; bestF=[];
+            clique=tiedStart && isequal(F(:,l),F(:,l(C.representative)));
+            cliqueSteps=0; cliqueRatio=NaN;
+            work(1,:)=0;
+            [hist(1),parts(1,:),dist]=evaluate(A,F);
+            warmTime=toc(clockWarm);
+        end
+        continue
+    end
     if stop, break; end
 end
 theta = mat2cell(A(:,task).*(F(:,l)+F(:,gt)),d,n);
@@ -252,6 +298,9 @@ STATS = struct('Fval',hist(1:out+1),'terms',parts(1:out+1,:),...
     'work',work(1:out,:),'iterations',out,'converged',stop,...
     'cliqueSteps',cliqueSteps,'cliqueRatio',cliqueRatio,...
     'nIter',out,'mode',cfg.part,'edgeCount',numel(ei),'time',toc(clock0),'p',cfg.p);
+
+STATS.warmFval=warmFval; STATS.warmBestStep=warmBestStep; STATS.warmTime=warmTime;
+STATS.warmWork=warmWork;
 
     function [value,terms0,dist0] = evaluate(AA,FF,dist0)
         res = sum(X.*AA(:,task).*(FF(:,l)+FF(:,gt)),1)-y;
