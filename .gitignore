@@ -1,0 +1,10 @@
+.cache/
+data/cache/
+__pycache__/
+*.pyc
+*.so
+*.dylib
+*.mex*
+octave-workspace
+*.asv
+.DS_Store
