@@ -6,8 +6,15 @@ function [theta, STATS, A, B] = Least_MMTPL(data, target, S, lambda1, lambda2, l
 %   sums over ordered pairs as in equations (8) and (12).
 %   opts.init = 0 original random, 1 original ridge + random, 2 ridge,
 %               3 graph-component ridge. opts.p in (0,1], default 1.
+%   Optional opts.initialA (d-by-T) and opts.initialB (d-by-(N+T))
+%   override init together. Only use weights learned on training data.
 %   opts.residual in [0,1] seeds a fraction of the ridge residual in
 %   the final (constant-one) feature when init=2, default zero.
+%   opts.cliqueMoves (default false) accelerates exactly fused components
+%   on disjoint complete local graphs with p=1. A dual-flow check tests
+%   whether splitting them can lower the objective at fixed component means.
+%   STATS.cliqueRatio <= 1 certifies only this restricted claim. A failed
+%   test releases the ties for the remaining iterations.
 %   opts.nIterIn, nIterOut, nIterGraph bound proximal, outer, and reweighting
 %   loops. opts.fixedA = true freezes A at ones for the paper's ablation.
 %   opts.part (or mode) = 'full', 'global' or 'local'. opts.balance enables rescaling
@@ -21,7 +28,7 @@ if nargin < 7, opts = struct(); end
 clock0 = tic;
 cfg = struct('init',2,'p',1,'nIterIn',30,'nIterOut',1000,'nIterGraph',1,...
     'absTol',1e-3,'dbFlag',false,'flagEta','line','eta',1e-5,'fixedA',false,...
-    'seed',0,'residual',0,'part','full','balance',true,'ridge',1e-2,'smooth',1e-3);
+    'cliqueMoves',false,'seed',0,'residual',0,'part','full','balance',true,'ridge',1e-2,'smooth',1e-3);
 fields = fieldnames(opts);
 for k = 1:numel(fields), cfg.(fields{k}) = opts.(fields{k}); end
 if isfield(opts,'mode') && ~isfield(opts,'part'), cfg.part=opts.mode; end
@@ -65,11 +72,26 @@ assert(isreal(sv) && all(isfinite(sv)) && all(sv>=0),'S needs finite nonnegative
 Sp = spfun(@(v) v.^cfg.p,S);
 [ei,ej,ew] = find(triu(Sp+Sp',1));
 if lambda2==0, ei=zeros(0,1); ej=ei; ew=ei; end
-[A,F] = mmtpl_start(data,target,S,g,l,n,cfg);
+if isfield(cfg,'initialA') || isfield(cfg,'initialB')
+    assert(isfield(cfg,'initialA') && isfield(cfg,'initialB'),'Supply both initial factors.');
+    A=double(cfg.initialA); F=double(cfg.initialB);
+    assert(isequal(size(A),[d T]) && isequal(size(F),[d K]) && isreal(A) && ...
+           isreal(F) && all(isfinite(A(:))) && all(isfinite(F(:))),'Invalid initial factors.');
+else
+    [A,F] = mmtpl_start(data,target,S,g,l,n,cfg);
+end
 F(:,freeze) = 0;
 if cfg.fixedA
     F = F.*A(:,repelem(1:T,n+1));
     A = ones(d,T);
+end
+clique=false; cliqueRatio=NaN; cliqueSteps=0;
+if cfg.cliqueMoves
+    assert(cfg.p==1 && lambda2>0 && strcmp(cfg.part,'full'),...
+           'Clique moves require p=1, full model and positive graph penalty.');
+    C=mmtpl_cliques(S,l,g);
+    clique=~isempty(C) && isequal(F(:,l),F(:,l(C.representative)));
+    if clique, localEdge=ismember(ei,l); end
 end
 % Loss and derivatives use only the observed columns, without blkdiag(X).
 hist = zeros(cfg.nIterOut+1,1);
@@ -86,6 +108,11 @@ for out = 1:cfg.nIterOut
     denom = zeros(d,K);
     denom(:,l) = 4*abs(Z).*sum(abs(Z),1);
     denom(:,g) = denom(:,l)*H;
+    if clique
+        cliqueSteps=cliqueSteps+1;
+        pooled=denom(:,l)*C.mean;
+        denom(:,l)=pooled(:,C.member);
+    end
     last = hist(out);
     for irls = 1:cfg.nIterGraph
         Fprev = F;
@@ -98,6 +125,8 @@ for out = 1:cfg.nIterOut
             normP = sum(ew.*delta.^cfg.p)^(1/cfg.p);
             w = lambda2 * normP^(1-cfg.p) .* ew .* delta.^(cfg.p-2);
             assert(all(isfinite(w)),'Non-finite graph majorizer. Check scaling and p.');
+            % Local graph costs vanish identically along tied directions.
+            if clique, w(localEdge)=0; end
             W = sparse(ei,ej,w,K,K);
             W = W+W'; degree = full(sum(W,1));
             L = spdiags(degree',0,K,K)-W;
@@ -113,6 +142,12 @@ for out = 1:cfg.nIterOut
             G = zeros(d,K);
             G(:,l) = Z.*(2*residual);
             G(:,g) = G(:,l)*H;
+            if clique
+                % Average both gradients and curvature. This also divides
+                % the component's repeated l1 penalty by its cardinality.
+                pooled=G(:,l)*C.mean;
+                G(:,l)=pooled(:,C.member);
+            end
             G = G + U*L;
             V = U-step.*G;
             V = sign(V).*max(abs(V)-lambda3*step,0);
@@ -127,6 +162,21 @@ for out = 1:cfg.nIterOut
             F = V; q = qnew;
             if abs(old-f)<cfg.absTol*.1*max(old,eps), break; end
             old = f;
+        end
+        if clique
+            % Finish the local update with exact one-coordinate minimizers.
+            % Every tied move leaves all within-component distances zero.
+            r=sum(Z.*(F(:,l)+F(:,gt)),1)-y;
+            for feature=1:d
+                z=Z(feature,:);
+                b=F(feature,l(C.nodes));
+                h=2*(z.^2)*C.mean;
+                q=h.*b-2*(z.*r)*C.mean;
+                v=sign(q).*max(abs(q)-lambda3,0)./max(h,realmin);
+                v(h==0)=0;
+                r=r+z.*(v(C.member)-b(C.member));
+                F(feature,l)=v(C.member);
+            end
         end
         work(out,1) = work(out,1)+k;
         work(out,2) = irls;
@@ -165,7 +215,8 @@ for out = 1:cfg.nIterOut
         end
         work(out,3) = k;
     end
-    [val,terms,dist] = evaluate(A,F);
+    % Updating A does not change any graph distance in B.
+    [val,terms,dist] = evaluate(A,F,dist);
     if cfg.balance && ~cfg.fixedA && terms(2)>0 && sum(terms(3:4))>0
         % The penalty along A <- c*A, B <- B/c is c*RA + RB/c.
         c = sqrt(sum(terms(3:4))/terms(2));
@@ -181,23 +232,38 @@ for out = 1:cfg.nIterOut
     hist(out+1)=val; parts(out+1,:)=terms;
     if cfg.dbFlag, fprintf('MMTPL %d  objective %.10g\n',out,val); end
     stop = abs(hist(out)-val)<cfg.absTol*max(hist(out),eps);
+    if clique && (stop || out==cfg.nIterOut)
+        % On a clique of size c, flows (g_j-g_i)/c have divergence
+        % mean(g)-g_i. They offset all within-clique loss gradients if
+        % their norms fit in the dual balls for the actual graph penalty.
+        Z=X.*A(:,task);
+        dloss=Z.*(2*(sum(Z.*(F(:,l)+F(:,gt)),1)-y));
+        flowNorm=sqrt(sum((dloss(:,C.i)-dloss(:,C.j)).^2,1))';
+        cliqueRatio=max(flowNorm./(lambda2*C.capacity));
+        if cliqueRatio>1
+            clique=false; stop=false;
+        end
+    end
     if stop, break; end
 end
 theta = mat2cell(A(:,task).*(F(:,l)+F(:,gt)),d,n);
 B = mat2cell(F,d,n+1);
 STATS = struct('Fval',hist(1:out+1),'terms',parts(1:out+1,:),...
     'work',work(1:out,:),'iterations',out,'converged',stop,...
+    'cliqueSteps',cliqueSteps,'cliqueRatio',cliqueRatio,...
     'nIter',out,'mode',cfg.part,'edgeCount',numel(ei),'time',toc(clock0),'p',cfg.p);
 
-    function [value,terms0,dist0] = evaluate(AA,FF)
+    function [value,terms0,dist0] = evaluate(AA,FF,dist0)
         res = sum(X.*AA(:,task).*(FF(:,l)+FF(:,gt)),1)-y;
-        dist0 = zeros(numel(ei),1);
-        % Bound peak temporary storage even for a dense input graph.
-        chunk = max(1,floor(2^19/d));
-        for head = 1:chunk:numel(ei)
-            ii = head:min(head+chunk-1,numel(ei));
-            dif = FF(:,ei(ii))-FF(:,ej(ii));
-            dist0(ii) = sqrt(sum(dif.^2,1))';
+        if nargin<3
+            dist0 = zeros(numel(ei),1);
+            % Bound peak temporary storage even for a dense input graph.
+            chunk = max(1,floor(2^19/d));
+            for head = 1:chunk:numel(ei)
+                ii = head:min(head+chunk-1,numel(ei));
+                dif = FF(:,ei(ii))-FF(:,ej(ii));
+                dist0(ii) = sqrt(sum(dif.^2,1))';
+            end
         end
         terms0 = [res*res',lambda1*sum(sqrt(sum(AA.^2,2))),...
                   lambda2*sum(ew.*dist0.^cfg.p)^(1/cfg.p),lambda3*sum(abs(FF(:)))];
@@ -226,7 +292,7 @@ for t = 1:T
     B(:,g(t)) = b;
     if cfg.init == 1
         B(:,idx) = randn(d,n(t));
-    elseif cfg.init == 3 && strcmp(cfg.part,'full')
+    elseif cfg.init == 3 && ~strcmp(cfg.part,'global')
         G = S(idx,idx);
         [order,~,bounds] = dmperm(G+G'+speye(n(t)));
         if numel(bounds)>2 && min(diff(bounds))>d
@@ -266,11 +332,33 @@ for t = 1:T
         end
     end
     if strcmp(cfg.part,'local') && cfg.init~=1
-        B(:,idx) = repmat(b,1,n(t));
+        % Absorb the global column before the caller freezes it at zero.
+        % Without component fits the local columns are zero and this
+        % reduces to the same repeated ridge slope as initialization 2.
+        B(:,idx) = B(:,idx)+B(:,g(t));
     end
     if cfg.init==2 && cfg.residual>0 && ~strcmp(cfg.part,'global')
         assert(all(X(end,:)==1),'Residual initialization requires a constant-one final feature.');
         B(end,idx) = B(end,idx)+cfg.residual*(y'-b'*X);
     end
 end
+end
+
+
+function C=mmtpl_cliques(S,l,g)
+% Return an empty map for graphs that cannot use the accelerated moves.
+C=[]; N=numel(l);
+if nnz(S(l,g)) || nnz(S(g,l)), return; end
+W=S(l,l); W=W+W'; W=W-spdiags(diag(W),0,N,N);
+[order,~,bounds]=dmperm(W+speye(N));
+sizes=diff(bounds); nc=numel(sizes);
+if nnz(W)==0 || nnz(W)~=sum(sizes.*(sizes-1)), return; end
+member=zeros(1,N); member(order)=repelem(1:nc,sizes);
+representative=order(bounds(1:end-1));
+C.member=member; C.nodes=representative;
+C.representative=representative(member);
+C.mean=sparse(1:N,member,1./sizes(member),N,nc);
+[i,j,w]=find(triu(W,1));
+C.i=i; C.j=j;
+C.capacity=w(:).*reshape(sizes(member(i)),[],1);
 end
