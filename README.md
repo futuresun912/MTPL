@@ -27,6 +27,17 @@ sarcos_demo('results/sarcos_demo.csv')
 
 The synthetic demos write fresh CSV files under `results/`. They use the supplied training graphs, which already contain group information. The SARCOS demo selects hyperparameters on the validation split, combines training and validation observations, then evaluates both models and ridge regression on the same held-out samples. Linear and quadratic feature maps have separate results.
 
+## Warm starts and optional hyperparameter search
+
+Both solvers accept `opts.warmSteps` (default 0). They score candidate starts at the requested final penalties and retain the original factors if needed. Use validation to choose whether to enable warm-up. The [tuning guide](bench/TUNING.md) explains how to search the three penalties and warm-up length with Optuna, export a MATLAB model for your own data, and audit paired experiments.
+
+```sh
+python bench/tune_octave.py MTPL --trials 8 --warm-steps 2
+python bench/tune_octave.py MMTPL --trials 8 --warm-steps 2
+```
+
+These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The MATLAB solvers and offline demos have no Optuna dependency.
+
 ## Additional validation and acceleration
 
 The [updated experiment guide](bench/REFINEMENT.md) includes a local ridge start for MTPL, optional fused-component updates for MMTPL, and independent validation of the global and local ablations. It explains the matched splits, training-only preprocessing and timing controls. The original APIs and demo commands remain available.

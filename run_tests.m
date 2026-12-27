@@ -6,6 +6,7 @@ addpath(fullfile(root,'MTPL'),fullfile(root,'MMTPL'),fullfile(root,'bench'));
 test_mtpl_components();
 test_mmtpl();
 test_network_helpers();
+test_warmup();
 % Exercise both the direct and the matrix-free MTPL normal equations.
 oldrng=rng; restore_rng=onCleanup(@()rng(oldrng)); %#ok<NASGU>
 rng(111); X={randn(4,15),randn(4,8)}; y={randn(15,1),randn(1,8)};
