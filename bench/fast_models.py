@@ -5,7 +5,7 @@ a sparse edge list. Use a diagonal majorizer in the coefficient block and
 a short gradient solve for the factors. Accept only exact objective descent.
 Arrays here use observations in rows; the MATLAB functions use columns.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import numpy as np
 import scipy.sparse as sp
 from scipy.spatial.distance import cdist
@@ -74,18 +74,25 @@ class Graph:
                           np.concatenate(cols))), shape=(self.T+self.n,)*2)
         s = sp.triu(a+a.T, 1, format='coo')
         self.i, self.j, self.w = s.row, s.col, s.data
+        # Fixed sparsity pattern. Every edge occurs once per direction.
+        # The CSR values index the undirected weight vector, including edge 0.
+        ids = np.arange(len(self.w),dtype=np.intp)
+        self.links = sp.csr_matrix((np.tile(ids,2), (np.r_[self.i,self.j],
+                                                    np.r_[self.j,self.i])),shape=a.shape)
 
     def dist(self, coef):
         result = np.empty(len(self.w))
         for pos in range(0, len(result), 32768):
             idx = slice(pos, pos+32768)
-            result[idx] = norm(coef[self.i[idx]]-coef[self.j[idx]])
+            delta = coef[self.i[idx]]
+            delta -= coef[self.j[idx]]
+            result[idx] = norm(delta)
         return result
 
     def laplacian(self, dist, gamma, smooth):
         u = gamma*self.w/np.hypot(dist, smooth)
-        a = sp.csr_matrix((u, (self.i, self.j)), shape=(self.T+self.n,)*2)
-        a = a+a.T
+        loc = self.links
+        a = sp.csr_matrix((u[loc.data],loc.indices,loc.indptr),shape=loc.shape)
         degree = a.sum(axis=1).A1
         return sp.diags(degree)-a, degree
 
@@ -165,10 +172,11 @@ def factors(g, a):
     return np.sum((a-common)**2)+np.sum(common**2)
 
 
-def objective(g, a, f, p):
+def objective(g, a, f, p, *, dist=None):
     z = design(g,a)
     r = dot(z,combine(g,f))-g.y
-    dist = g.dist(f)
+    if dist is None:
+        dist = g.dist(f)
     return r@r+p.factor*factors(g,a)+p.l1*np.abs(f).sum()+p.fusion*(g.w@dist), dist
 
 
@@ -210,8 +218,18 @@ def parameters(g, a, f):
     return np.vstack([h@b.T for h,b in zip(np.split(u,g.start[1:]),a)])
 
 
-def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=1.):
-    """Return the learned sample parameters and exact objective trajectory."""
+def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=1.,
+        warm_steps=0,warm_fraction=.1,diagnostics=None):
+    """Return sample parameters and the accepted target-objective trajectory.
+
+    Optional continuation moves precede the full-penalty solve. Retain the
+    earliest best warm iterate under the target penalties, including step 0.
+    The inner trajectory under changing penalties is never used for stopping
+    the target solve. The default executes the original fit.
+    """
+    if (not isinstance(warm_steps,(int,np.integer)) or warm_steps<0
+            or not 0 < warm_fraction <= 1):
+        raise ValueError('Invalid warm-up schedule')
     if part not in ('full','global','local'):
         raise ValueError(part)
     if not (0 < rate <= 1):
@@ -235,6 +253,31 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
     f[freeze] = 0
     value, dist = objective(g,a,f,p)
     hist = [value]
+    best = 0
+    if warm_steps:
+        a0,f0,dd = a,f,dist
+        for i in range(warm_steps):
+            frac = warm_fraction**(1-i/warm_steps)
+            q = replace(p, factor=p.factor*frac, fusion=p.fusion*frac, l1=p.l1*frac,
+                        outer=1)
+            initial = objective(g,a0,f0,q,dist=dd)
+            a0,f0,_,dd = _solve(g,q,a0,f0,freeze,initial,retry,rate)
+            candidate,_ = objective(g,a0,f0,p,dist=dd)
+            if np.isfinite(candidate) and candidate < hist[-1]:
+                hist.append(candidate)
+                a,f,dist,best = a0,f0,dd,i+1
+    a,f,main,_ = _solve(g,p,a,f,freeze,(hist[-1],dist),retry,rate)
+    if diagnostics is not None:
+        diagnostics.update(warm_best_step=best, warm_objective=hist[-1],
+                           target_steps=len(main)-1, factor_nnz=np.count_nonzero(a),
+                           factor_size=a.size, local_nnz=np.count_nonzero(f[g.T:]),
+                           local_size=f[g.T:].size)
+    return parameters(g,a,f), np.asarray(hist+main[1:])
+
+
+def _solve(g,p,a,f,freeze,initial,retry,rate):
+    value,dist = initial
+    hist = [value]
     for outer in range(p.outer):
         z = design(g,a)
         L,degree = g.laplacian(dist,p.fusion,p.smooth/(outer+1))
@@ -256,7 +299,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
         if retry and candidate>hist[-1]:
             v = f
             new = step_factors(g,a,v,p,rate)
-            candidate, new_dist = objective(g,new,v,p)
+            candidate, new_dist = objective(g,new,v,p,dist=dist)
         if not np.isfinite(candidate) or candidate > hist[-1]:
             break
         a,f,dist = new,v,new_dist
@@ -264,7 +307,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
         tolerance = 1e-5 if g.method=='MTPL' else 1e-3
         if hist[-2]-candidate <= tolerance*hist[-2]:
             break
-    return parameters(g,a,f), np.asarray(hist)
+    return a,f,hist,dist
 
 
 def queries(g, test):

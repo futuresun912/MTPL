@@ -118,7 +118,8 @@ def laplacian(i,j,w,b,reg,smooth):
     return sp.diags(deg)-a,deg
 
 
-def train(x,ys,edges,p):
+def train(x,ys,edges,p,*,warmup=None):
+    """Optional warmup updates local factors in place using training data only."""
     i,j,w = edges
     t,d = len(ys),x.shape[1]
     h,k = np.triu_indices(t,1)
@@ -132,6 +133,8 @@ def train(x,ys,edges,p):
     for m in range(t):
         local[m,:,-1] = p.local*(ys[m]-x@slopes[m])/a[m,-1]
 
+    if warmup is not None:
+        warmup(x,ys,edges,p,a,slopes,local)
     native = os.environ.get('MTPL_LARGE_LIB')
     if native:
         from large_native import optimize
