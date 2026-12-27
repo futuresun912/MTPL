@@ -1,0 +1,311 @@
+"""Batched CPU implementation for repeated holdouts of MTPL and MMTPL (p=1).
+
+Minimize SSE + regularizers in the original MATLAB argument order. Train on
+a sparse edge list. Use a diagonal majorizer in the coefficient block and
+a short gradient solve for the factors. Accept only exact objective descent.
+Arrays here use observations in rows; the MATLAB functions use columns.
+"""
+from dataclasses import dataclass
+import numpy as np
+import scipy.sparse as sp
+from scipy.spatial.distance import cdist
+
+
+def dot(a, b):
+    return np.einsum('ij,ij->i', a, b)
+
+
+def norm(a):
+    return np.sqrt(dot(a, a))
+
+
+def neighbors(x, query, k=5, self_query=False):
+    """Return all tied neighbors in batches, excluding only the same row."""
+    ii, jj, dd = [], [], []
+    k = min(k, len(x) - int(self_query))
+    if k < 1:
+        raise ValueError('Insufficient training observations')
+    for start in range(0, len(query), 384):
+        z = query[start:start+384]
+        dist = cdist(z, x, 'sqeuclidean')
+        if self_query:
+            dist[np.arange(len(z)), start + np.arange(len(z))] = np.inf
+        kth = np.partition(dist, k-1, axis=1)[:, k-1]
+        i, j = np.nonzero(dist <= kth[:, None]*(1+2e-14))
+        ii.append(i+start)
+        jj.append(j)
+        dd.append(np.sqrt(dist[i, j]))
+    return np.concatenate(ii), np.concatenate(jj), np.concatenate(dd)
+
+
+class Graph:
+    """Leading T coefficient rows are global, followed by the local rows."""
+    def __init__(self, xs, ys, method):
+        if method not in ('MTPL', 'MMTPL'):
+            raise ValueError(method)
+        self.method = method
+        self.xs, self.ys = xs, ys
+        self.x = np.vstack(xs)
+        self.y = np.concatenate(ys)
+        self.n, self.d = self.x.shape
+        self.T = len(xs)
+        ns = np.array(list(map(len, xs)))
+        self.start = ns.cumsum()-ns
+        self.task = np.repeat(np.arange(self.T), ns)
+        self.R = sp.csr_matrix((np.ones(self.n), self.task, np.arange(self.n+1)),
+                               shape=(self.n, self.T))
+        # Identical designs in multi-target regression share neighbor indices.
+        rows, cols, weights = [], [], []
+        for t, x in enumerate(xs):
+            if not t or x is not xs[t-1]:
+                i, j, dist = neighbors(x, x, self_query=True)
+            offset = self.T+self.start[t]
+            rows.append(i+offset)
+            cols.append(j+offset)
+            weights.append(np.exp(-.01*dist))
+        if method == 'MMTPL':
+            i, j = np.triu_indices(self.T, 1)
+            rows.append(i)
+            cols.append(j)
+            weights.append(2*np.ones(len(i)))
+        a = sp.csr_matrix((np.concatenate(weights), (np.concatenate(rows),
+                          np.concatenate(cols))), shape=(self.T+self.n,)*2)
+        s = sp.triu(a+a.T, 1, format='coo')
+        self.i, self.j, self.w = s.row, s.col, s.data
+
+    def dist(self, coef):
+        result = np.empty(len(self.w))
+        for pos in range(0, len(result), 32768):
+            idx = slice(pos, pos+32768)
+            result[idx] = norm(coef[self.i[idx]]-coef[self.j[idx]])
+        return result
+
+    def laplacian(self, dist, gamma, smooth):
+        u = gamma*self.w/np.hypot(dist, smooth)
+        a = sp.csr_matrix((u, (self.i, self.j)), shape=(self.T+self.n,)*2)
+        a = a+a.T
+        degree = a.sum(axis=1).A1
+        return sp.diags(degree)-a, degree
+
+
+@dataclass(frozen=True)
+class Params:
+    ridge: float
+    share: float
+    local: float
+    factor: float
+    fusion: float
+    l1: float
+    rank: int = 7
+    outer: int = 5
+    inner: int = 4
+    smooth: float = .1
+
+
+def start(g, p, initial_slopes=None):
+    """Training-only shrinkage initialization with an optional local residual."""
+    x, y, d = g.x, g.y, g.d
+    reg = np.eye(d)
+    reg[-1,-1] = .01
+    base = np.linalg.solve(x.T@x + p.ridge*reg, x.T@y) * p.share
+    w = np.stack([base + np.linalg.solve(a.T@a + p.ridge*reg, a.T@(b-a@base))
+                  for a,b in zip(g.xs, g.ys)])
+    if initial_slopes is not None:
+        w = np.asarray(initial_slopes, dtype=float)
+        if w.shape != (g.T,d) or not np.isfinite(w).all():
+            raise ValueError("Bad initial slopes")
+    res = y-dot(x, w[g.task])
+    # Local linear corrections are represented along the bias direction.
+    # Neighbor interpolation at inference operates on learned full weights.
+    if g.method == 'MMTPL':
+        a = np.sign(w)*np.sqrt(np.abs(w)+.01)
+        a[a == 0] = .1
+        f = np.zeros((g.n+g.T, d))
+        f[:g.T] = w/a
+        f[g.T:, -1] = p.local*res/a[g.task,-1]
+    else:
+        k = p.rank
+        a = np.zeros((g.T,d,k))
+        u,s,_ = np.linalg.svd(w.T, full_matrices=False)
+        r = min(k-1,len(s))
+        a[:,:,:r] = u[:,:r]*np.sqrt(s[:r]+1e-8)
+        a[:,-1,-1] = max(1., np.std(res)**.5)
+        f = np.zeros((g.n+g.T,k))
+        f[:g.T,:r] = (w@u[:,:r])/np.sqrt(s[:r]+1e-8)
+        if r:
+            missing = w-f[:g.T,:r]@a[0,:,:r].T
+            idx = np.argmax(np.abs(f[:g.T,:r]),axis=1)
+            v = f[np.arange(g.T),idx]
+            ok = abs(v)>1e-10
+            a[np.where(ok)[0],:,idx[ok]] += missing[ok]/v[ok,None]
+        f[g.T:,-1] = p.local*res/a[g.task,-1,-1]
+    return a, f
+
+
+def design(g, a):
+    if g.method == 'MMTPL':
+        return g.x*a[g.task]
+    return np.vstack([x@b for x,b in zip(g.xs,a)])
+
+
+def combine(g, f):
+    return f[g.T:] + f[g.task]
+
+
+def factors(g, a):
+    if g.method == 'MMTPL':
+        return np.linalg.norm(a,axis=0).sum()
+    # A minimizes ||A||^2 + sum ||C_t-A||^2 for C_t=A+B_t fixed.
+    common = a.sum(axis=0)/(g.T+1)
+    return np.sum((a-common)**2)+np.sum(common**2)
+
+
+def objective(g, a, f, p):
+    z = design(g,a)
+    r = dot(z,combine(g,f))-g.y
+    dist = g.dist(f)
+    return r@r+p.factor*factors(g,a)+p.l1*np.abs(f).sum()+p.fusion*(g.w@dist), dist
+
+
+def step_factors(g, a, f, p):
+    u = combine(g,f)
+    if g.method == 'MMTPL':
+        z = g.x*u
+        # A single step per feature preserves the l2,1 proximal map.
+        den = np.max(g.R.T@(np.abs(z)*np.abs(z).sum(axis=1,keepdims=True)),axis=0)
+        eta = .5/np.maximum(den,1e-12)
+        for _ in range(p.inner):
+            r = dot(z,a[g.task])-g.y
+            v = a-2*eta*(g.R.T@(r[:,None]*z))
+            a = v*np.maximum(1-p.factor*eta/np.maximum(np.linalg.norm(v,axis=0),1e-15),0)
+    else:
+        # Frobenius upper bound for each task's row-wise tensor design.
+        den = np.add.reduceat(dot(g.x,g.x)*dot(u,u),g.start)+p.factor
+        eta = .5/np.maximum(den,1e-12)
+        for _ in range(p.inner):
+            r = dot(design(g,a),u)-g.y
+            common = a.sum(axis=0)/(g.T+1)
+            grad = np.stack([x.T@v for x,v in zip(g.xs,np.split(u*r[:,None],g.start[1:]))])
+            a = a-2*eta[:,None,None]*(grad+p.factor*(a-common))
+    return a
+
+
+def fit(g,p,part='full',retry=True,initial_slopes=None):
+    """Return the learned sample parameters and exact objective trajectory."""
+    if part not in ('full','global','local'):
+        raise ValueError(part)
+    a,f = start(g,p,initial_slopes)
+    freeze = slice(0,0)
+    if part == 'global':
+        freeze = slice(g.T,None)
+    if part == 'local':
+        f[g.T:] += f[g.task]
+        freeze = slice(0,g.T)
+    f[freeze] = 0
+    value, dist = objective(g,a,f,p)
+    hist = [value]
+    for outer in range(p.outer):
+        z = design(g,a)
+        L,degree = g.laplacian(dist,p.fusion,p.smooth/(outer+1))
+        den = 4*np.abs(z)*np.abs(z).sum(axis=1,keepdims=True)
+        eta = 1/np.maximum(np.vstack([g.R.T@den,den])+2*degree[:,None],1e-12)
+        v = f
+        for _ in range(p.inner):
+            r = dot(z,combine(g,v))-g.y
+            grad = 2*r[:,None]*z
+            b = v-eta*(np.vstack([g.R.T@grad,grad])+L@v)
+            v = np.sign(b)*np.maximum(np.abs(b)-p.l1*eta,0)
+            v[freeze] = 0
+        new = step_factors(g,a,v,p)
+        candidate, new_dist = objective(g,new,v,p)
+        if not np.isfinite(candidate):
+            raise FloatingPointError('Non-finite objective')
+        # An exactly fused cluster can reject the smoothed coefficient
+        # proposal. Still minimize over factors at the old coefficients.
+        if retry and candidate>hist[-1]:
+            v = f
+            new = step_factors(g,a,v,p)
+            candidate, new_dist = objective(g,new,v,p)
+        if not np.isfinite(candidate) or candidate > hist[-1]:
+            break
+        a,f,dist = new,v,new_dist
+        hist.append(candidate)
+        tolerance = 1e-5 if g.method=='MTPL' else 1e-3
+        if hist[-2]-candidate <= tolerance*hist[-2]:
+            break
+    u = combine(g,f)
+    if g.method == 'MMTPL':
+        theta = u*a[g.task]
+    else:
+        theta = np.vstack([h@b.T for h,b in zip(np.split(u,g.start[1:]),a)])
+    return theta, np.asarray(hist)
+
+
+def queries(g, test):
+    out = []
+    for t, (x, q) in enumerate(zip(g.xs,test)):
+        if t==0 or x is not g.xs[t-1] or q is not test[t-1]:
+            i,j,dist = neighbors(x,q)
+        out.append((i,j+g.start[t],np.exp(-.01*dist)))
+    i,j,w = [np.concatenate(v) for v in zip(*[
+        (r+s,c,w) for (r,c,w),s in zip(out,np.cumsum([0]+list(map(len,test))[:-1]))])]
+    return np.vstack(test),i,j,w
+
+
+def predict(theta, q):
+    """Batched modified Weiszfeld update, including coincident vertices."""
+    x,i,j,w = q
+    obs = theta[j]
+    first = np.r_[0, np.flatnonzero(np.diff(i))+1]
+    def total(a):
+        return np.add.reduceat(a,first,axis=0)
+    z = total(obs*w[:,None])/total(w)[:,None]
+    for _ in range(60):
+        delta = obs-z[i]
+        d = norm(delta)
+        weights = np.divide(w,d,out=np.zeros_like(w),where=d>1e-12)
+        force = total(weights[:,None]*delta)
+        fraction = np.maximum(0,1-total(w*(d<=1e-12))/np.maximum(norm(force),1e-20))
+        shift = force*(fraction/np.maximum(total(weights),1e-20))[:,None]
+        z += shift
+        if norm(shift).max()<1e-6:
+            break
+    return dot(x,z)
+
+
+def metrics(y, pred):
+    n = np.array(list(map(len,y)))
+    starts = np.r_[0,n.cumsum()[:-1]]
+    e = np.concatenate(y)-pred
+    mse = np.add.reduceat(e*e,starts)/n
+    var = np.array([v.var(ddof=1) if len(v)>1 else 0 for v in y])
+    ok = var>1e-15
+    return dict(rmse=np.average(np.sqrt(mse),weights=n),mae=np.abs(e).mean(),
+                nmse=np.average(mse[ok]/var[ok],weights=n[ok]) if ok.any() else np.nan,
+                undefined=int((~ok).sum()))
+
+
+def native_predict(theta, q):
+    """Optional shared library, enabled explicitly via MTPL_WEBER_LIB."""
+    import ctypes as ct
+    import os
+    if not os.environ.get('MTPL_WEBER_LIB'):
+        return predict(theta,q)
+    x,i,j,w = q
+    if (len(i)!=len(j) or len(j)!=len(w) or len(theta)==0 or len(x)==0 or
+            theta.shape[1]!=x.shape[1] or i.min()!=0 or i.max()!=len(x)-1 or
+            np.any(np.diff(i)<0) or j.min()<0 or j.max()>=len(theta) or np.any(w<=0)):
+        raise ValueError('Invalid neighbors')
+    ptr = np.r_[0,np.bincount(i).cumsum()]
+    if np.any(np.diff(ptr)==0):
+        raise ValueError('Missing query')
+    lib = ct.CDLL(os.environ['MTPL_WEBER_LIB'])
+    double = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
+    integer = np.ctypeslib.ndpointer(np.int64, flags='C_CONTIGUOUS')
+    lib.weber.restype = None
+    lib.weber.argtypes = [ct.c_int64,ct.c_int64,double,double,integer,integer,double,double]
+    out = np.empty(len(x))
+    arr = np.ascontiguousarray
+    lib.weber(len(x),x.shape[1],arr(theta,float),arr(x,float),arr(ptr,np.int64),
+              arr(j,np.int64),arr(w,float),out)
+    return out
