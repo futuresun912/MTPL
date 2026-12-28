@@ -40,6 +40,18 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The Python studies extend the published algorithms. Use the [data guide](bench/DATASETS.md) and [environment instructions](bench/SLOPES.md). The default Computer calibration uses four inner fits. The sparse Parkinsons model is optional.
+
+| Study | Methods | What to check |
+|---|---|---|
+| [Computer calibration and timing](bench/ratings13.md) | MTPL and MMTPL | Compare the optimized four-fold path with the previous implementation, then measure two folds separately. |
+| [Matched loading budgets](bench/voice13.md) | MMTPL | Count shared and local slots, compare against both dense controls and verify lossless parameter storage. |
+| [Small-sample validation](bench/power13.md) | MMTPL | Compare p = 1 and p = 1/2 on RF1 and SARCOS, with three validation sizes and automatic exponent selection. |
+| [Warm grid and Optuna](bench/tune12.md) | MTPL and MMTPL | Replay validation decisions and compare equal outer search budgets. |
+
+<details>
+<summary>Earlier experiments and ablation guides</summary>
+
 The [cross-fitted Computer study](bench/ratings12.md) learns a calibration from four inner fits for each method. Validate both the original test split and three complete rotations through the ratings catalogue. In [the Parkinsons study](bench/voice12.md), MMTPL uses a projected training-graph correction and a bounded adjustment for repeated scores. A [separate diagnostic](bench/variance12.md) counts how often a random holdout can have very small variance.
 
 For [joint-only selection](bench/tune12.md), use the fixed grid or optional Optuna search. Both start from eight common profiles. The [speed checks](bench/speed12.md) compare identical workflows under different CPU schedules. [Training costs](bench/cost12.py) include the extra calibration fits. These Python experiments extend the published methods and leave the two MATLAB entry points unchanged.
@@ -69,6 +81,8 @@ The [small-sample study](bench/power_path.md) checks how the MMTPL exponent inte
 The [robust initialization guide](bench/ROBUST.md) covers MTPL on School and MMTPL on Computer, WQ and Parkinsons. It also includes validation-selected starting models for small samples, a synthetic boundary test, and an optional C++ coefficient update for both methods.
 
 The [experiment guide](bench/PAIRED.md) covers both batched Python solvers and the optional C++ edge kernel.
+
+</details>
 
 | Method | Question | Workflow |
 |---|---|---|
