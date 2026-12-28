@@ -11,7 +11,11 @@ namespace {
 // Global-only fits allocate just the task workspace. Local-only fits can
 // skip the task reductions. For full fits, fuse step-size calculation with
 // the local denominator pass. All variants retain the old reduction order.
+// Keep the generic fallback on CPUs without AVX2.
 template<bool Global, bool Local=false>
+#if defined(__GNUC__) && __GNUC__ >= 10 && defined(__x86_64__) && defined(__GLIBC__)
+__attribute__((target_clones("avx2", "default")))
+#endif
 void solve(I n, I t, I d, I m, I steps, I begin, I end,
            const I* task, const I* src, const I* dst,
            const double* weight, const double* deg, const double* z,
@@ -53,8 +57,14 @@ void solve(I n, I t, I d, I m, I steps, I begin, I end,
         }
         for (I e=0; e<m; ++e) {
             const I a=src[e]*d, b=dst[e]*d;
+            const double w=weight[e];
+            // Distinct feature indices never write the same cell.
+            // Preserve the edge order for each feature.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC ivdep
+#endif
             for (I j=0; j<d; ++j) {
-                const double diff=weight[e]*(v[a+j]-v[b+j]);
+                const double diff=w*(v[a+j]-v[b+j]);
                 grad[a+j]+=diff;
                 grad[b+j]-=diff;
             }
