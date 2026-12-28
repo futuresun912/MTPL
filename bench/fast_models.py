@@ -80,6 +80,7 @@ class Graph:
         # Fixed sparsity pattern. Every edge occurs once per direction.
         # The CSR values index the undirected weight vector, including edge 0.
         self.stream = None
+        self._active = None
         path = os.environ.get('MTPL_EDGE_LIB')
         if path:
             from edge_ops import Edges
@@ -108,9 +109,30 @@ class Graph:
             return self.w @ dist
         return (self.half_weights @ np.sqrt(dist))**2
 
+    def _restricted(self, part):
+        """Skip differences between frozen zeros, preserving full edge order."""
+        if self.stream is None or part == 'full' or (part == 'local' and self.method == 'MTPL'):
+            return self
+        # The CSR upper triangle places task-task edges first. Keep the
+        # full path if a caller provided a different ordering or mixed edge.
+        cut = self.T*(self.T-1)//2 if self.method == 'MMTPL' else 0
+        if np.any(self.j[:cut] >= self.T) or np.any(self.i[cut:] < self.T):
+            return self
+        g = copy(self)
+        g._active = slice(0, cut) if part == 'global' else slice(cut, None)
+        g.stream = copy(self.stream)
+        g.stream.i = self.stream.i[g._active]
+        g.stream.j = self.stream.j[g._active]
+        return g
+
     def dist(self, coef):
         if self.stream is not None:
-            return self.stream.dist(coef)
+            values = self.stream.dist(coef)
+            if self._active is None:
+                return values
+            result = np.zeros(len(self.w))
+            result[self._active] = values
+            return result
         result = np.empty(len(self.w))
         for pos in range(0, len(result), 32768):
             idx = slice(pos, pos+32768)
@@ -120,6 +142,10 @@ class Graph:
         return result
 
     def laplacian(self, dist, gamma, smooth):
+        if self._active is not None and self.p == 1:
+            keep = self._active
+            u = gamma*self.w[keep]/np.hypot(dist[keep], smooth)
+            return self.stream.laplacian(u)
         delta = np.hypot(dist, smooth)
         if self.p == 1:
             u = gamma*self.w/delta
@@ -128,7 +154,9 @@ class Graph:
             root = np.sqrt(delta)
             u = gamma*(self.half_weights @ root)*self.half_weights/(delta*root)
         if self.stream is not None:
-            return self.stream.laplacian(u)
+            # At p=1/2 even a zero difference contributes after smoothing.
+            # Restrict only after evaluating the original normalization.
+            return self.stream.laplacian(u if self._active is None else u[self._active])
         loc = self.links
         a = sp.csr_matrix((u[loc.data],loc.indices,loc.indptr),shape=loc.shape)
         degree = a.sum(axis=1).A1
@@ -303,6 +331,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
         f[g.T:] += f[g.task]
         freeze = slice(0,g.T)
     f[freeze] = 0
+    g = g._restricted(part)
     value, dist = objective(g,a,f,p)
     hist = [value]
     best = 0
@@ -408,9 +437,18 @@ def predict(theta, q):
 def metrics(y, pred):
     n = np.array(list(map(len,y)))
     starts = np.r_[0,n.cumsum()[:-1]]
-    e = np.concatenate(y)-pred
+    target = np.concatenate(y)
+    e = target-pred
     mse = np.add.reduceat(e*e,starts)/n
-    var = np.array([v.var(ddof=1) if len(v)>1 else 0 for v in y])
+    # Batch the many short rating tasks, keeping NumPy's two-pass variance.
+    # Preserve each original dtype for heterogeneous input.
+    if (n[0] > 1 and np.all(n == n[0]) and target.ndim == 1
+            and target.dtype == np.float64
+            and all(type(v) is np.ndarray and v.dtype == target.dtype
+                    and v.flags.c_contiguous for v in y)):
+        var = target.reshape(len(n), -1).var(axis=1, ddof=1)
+    else:
+        var = np.array([v.var(ddof=1) if len(v)>1 else 0 for v in y])
     ok = var>1e-15
     return dict(rmse=np.average(np.sqrt(mse),weights=n),mae=np.abs(e).mean(),
                 nmse=np.average(mse[ok]/var[ok],weights=n[ok]) if ok.any() else np.nan,
