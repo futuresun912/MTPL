@@ -40,6 +40,10 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [matched initialization study](bench/CONTROLLED.md) compares both methods with independently tuned starting predictors on Computer and Parkinsons. It includes fixed and Optuna searches, MMTPL level ablations and a separate supervised extension for repeated rating designs.
+
+The [small-sample study](bench/power_path.md) checks how the MMTPL exponent interacts with the iteration budget on SARCOS and RF1. The [optional C++ factor update](bench/fast_factor.md) covers both batched solvers and includes numerical checks and paired CPU timing.
+
 The [robust initialization guide](bench/ROBUST.md) covers MTPL on School and MMTPL on Computer, WQ and Parkinsons. It also includes validation-selected starting models for small samples, a synthetic boundary test, and an optional C++ coefficient update for both methods.
 
 The [experiment guide](bench/PAIRED.md) covers both batched Python solvers and the optional C++ edge kernel.
