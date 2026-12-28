@@ -40,6 +40,10 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [Computer calibration study](bench/ratings11.md) compares MTPL and MMTPL with their uncalibrated fits. It records undefined task NMSE, adds a pooled error ratio and repeats cross-validation so every rating is tested. The [Parkinsons study](bench/voice11.md) compares MMTPL with a matched local control and measures the penalty change at identical predictions.
+
+The [seven-size study](bench/power11.md) compares MMTPL fusion powers on SARCOS and RF1. These experiments are optional extensions. They keep the MATLAB solvers and defaults unchanged. The [pipeline benchmark](bench/check_pipeline.py) checks v10 numerical agreement and times individual operations separately from complete validation runs.
+
 The [shared residual study](bench/TRANSFER.md) tests an MTPL low-rank start on Computer and MMTPL task corrections on Computer and Parkinsons. A local-only control receives the same task information. The joint-only API supports a fixed grid and warm-started Optuna tuning.
 
 The [small-sample update](bench/power10.md) keeps predictions at training centers fixed during a local proposal on RF1 and SARCOS. The [CPU benchmark](bench/check_cache.py) checks both methods with scalar and vectorized graph distances.
