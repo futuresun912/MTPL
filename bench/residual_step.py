@@ -61,22 +61,26 @@ def voice_direction(g, r, factors, cache, base):
     """Use deleted residual predictions to damp each subject's local direction."""
     if 'kernels' not in cache:
         cache['kernels'] = [smoother(x) for x in g.xs]
-    fields, gains = [], []
-    for x, v, h, system in zip(g.xs, np.split(r, g.start[1:]),
-                               np.split(factors, g.start[1:]), cache['kernels'], strict=True):
+    # Keep each task solve and matrix product in its original order.
+    # Batch only the elementwise damping and bias calibration across rows.
+    grad, fitted = np.empty(g.x.shape), np.empty(g.n)
+    gains = np.empty(g.T)
+    for t, (x, start, system) in enumerate(zip(g.xs, g.start, cache['kernels'], strict=True)):
         width, k, chol, diagonal = system
+        rows = slice(start, start+len(x))
+        v = r[rows]
         alpha = cho_solve(chol, v)
-        fitted = k@alpha
+        y = k@alpha
+        fitted[rows] = y
         # LOO for the residual smoother conditional on the supplied residuals.
         deleted = v-alpha/diagonal
-        gain = np.clip(deleted@v/(deleted@deleted+1e-6), 0., 1.)
-        gains.append(.5*(base+gain))
-        grad = (k@(x*alpha[:, None])-x*fitted[:, None])/width
-        field = grad*h/(h*h+.005)
-        field[:, -1] = np.divide(fitted-dot(x[:, :-1], field[:, :-1]*h[:, :-1]),
-                                 h[:, -1], out=np.zeros_like(v), where=abs(h[:, -1]) > 1e-10)
-        fields.append(field)
-    return np.vstack(fields), np.asarray(gains)
+        gains[t] = (deleted@v)/(deleted@deleted+1e-6)
+        grad[rows] = (k@(x*alpha[:, None])-x*y[:, None])/width
+    h = factors
+    field = grad*h/(h*h+.005)
+    offset = fitted-dot(g.x[:, :-1], field[:, :-1]*h[:, :-1])
+    field[:, -1] = np.divide(offset, h[:, -1], out=np.zeros_like(r), where=abs(h[:, -1]) > 1e-10)
+    return field, .5*(base+np.clip(gains, 0., 1.))
 
 
 def fold(g, b):

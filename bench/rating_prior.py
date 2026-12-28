@@ -17,27 +17,36 @@ def reliability(index, count, error, noise):
     return (((sums+30)/(count+30))**.75)[index].reshape(error.shape)
 
 
+def _prepare(xs, ys):
+    """Cache training-only design statistics for a single rating study."""
+    x, ratings = np.stack(xs), np.stack(ys)
+    t, n, d = x.shape
+    if (not min(t, n, d) or ratings.shape != (t, n) or
+            not np.isfinite(x).all() or not np.isfinite(ratings).all() or
+            not np.all(x[:, :, -1] == 1)):
+        raise ValueError('Invalid ratings or intercept')
+    _, index, count = np.unique(x.reshape(-1, d), axis=0, return_inverse=True,
+                                return_counts=True)
+    return x, ratings, index.ravel(), count, ratings.mean(), ratings.var(axis=1), x.transpose(0, 2, 1)@x
+
+
 def rating_slopes(xs, ys, strength, noise_count, iterations=20):
     """Posterior student slopes with a shared design-specific noise modifier.
 
     Reweight only the initial estimates. MMTPL still fits the original
     squared-error loss. Neither held-out inputs nor responses enter this step.
     """
-    x, ratings = np.stack(xs), np.stack(ys)
+    return _slopes(_prepare(xs, ys), strength, noise_count, iterations)
+
+
+def _slopes(prepared, strength, noise_count, iterations=20):
+    if (not np.isfinite([strength, noise_count]).all() or iterations < 1 or
+            strength < 0 or noise_count < 0):
+        raise ValueError('Invalid prior settings')
+    x, ratings, index, count, center, spread, gram = prepared
     t, n, d = x.shape
-    if (not min(t, n, d) or ratings.shape != (t, n) or
-            not np.isfinite(x).all() or not np.isfinite(ratings).all() or
-            not np.all(x[:, :, -1] == 1) or not np.isfinite([strength, noise_count]).all() or
-            iterations < 1 or strength < 0 or noise_count < 0):
-        raise ValueError('Invalid ratings, intercept or prior settings')
-    _, index, count = np.unique(x.reshape(-1, d), axis=0, return_inverse=True,
-                                return_counts=True)
-    index = index.ravel()
-    center = ratings.mean()
-    spread = ratings.var(axis=1)
     scale = np.maximum(np.sqrt((spread+strength*spread.mean())/(1+strength)), .25)
     y = (ratings-center)/scale[:, None]
-    gram = x.transpose(0, 2, 1)@x
     cross = np.einsum('tni,tn->ti', x, y)
     eye = np.eye(d)
     mean = np.linalg.solve(gram.sum(0)+.001*eye, cross.sum(0))
@@ -80,7 +89,9 @@ class RatingStudy(ComputerStudy):
         key = plan.strength, plan.noise
         g = self.g
         if key not in self.cache:
-            w = rating_slopes(g.xs, self.y, *key)
+            if not hasattr(self, '_stats'):
+                self._stats = _prepare(g.xs, self.y)
+            w = _slopes(self._stats, *key)
             w[:, -1] -= self.mu
             self.cache[key] = w, g.y-dot(g.x, w[g.task])
         w, residual = self.cache[key]

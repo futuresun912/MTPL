@@ -6,6 +6,7 @@ a short gradient solve for the factors. Accept only exact objective descent.
 Arrays here use observations in rows; the MATLAB functions use columns.
 """
 import os
+from functools import lru_cache
 from copy import copy
 from dataclasses import dataclass, replace
 import numpy as np
@@ -40,6 +41,33 @@ def neighbors(x, query, k=5, self_query=False):
     return np.concatenate(ii), np.concatenate(jj), np.concatenate(dd)
 
 
+def _grouped(xs, qs, self_query=False):
+    """Return flattened edges for many short, equally sized tasks.
+
+    Keep the same per-task cdist arithmetic. Batch only the reductions and
+    index construction. Never replace the existing shared-design fast path.
+    """
+    if len(xs) < 8 or len(qs) != len(xs):
+        return None
+    n, m = len(xs[0]), len(qs[0])
+    if n <= int(self_query) or m == 0 or n*m*len(xs) > 1_048_576:
+        return None
+    if (any(len(x) != n or len(q) != m for x, q in zip(xs, qs)) or
+            any(np.asarray(x).dtype.itemsize > 8 for block in (xs, qs) for x in block) or
+            any(xs[t] is xs[t-1] and qs[t] is qs[t-1] for t in range(1, len(xs)))):
+        return None
+    dist = np.empty((len(xs), m, n))
+    for x, q, out in zip(xs, qs, dist):
+        cdist(q, x, 'sqeuclidean', out=out)
+    if self_query:
+        idx = np.arange(n)
+        dist[:, idx, idx] = np.inf
+    k = min(5, n-int(self_query))
+    kth = np.partition(dist, k-1, axis=2)[:, :, k-1]
+    task, i, j = np.nonzero(dist <= kth[:, :, None]*(1+2e-14))
+    return i+task*m, j+task*n, np.exp(-.01*np.sqrt(dist[task, i, j]))
+
+
 class Graph:
     """Leading T coefficient rows are global, followed by the local rows."""
     def __init__(self, xs, ys, method):
@@ -61,13 +89,20 @@ class Graph:
                                shape=(self.n, self.T))
         # Identical designs in multi-target regression share neighbor indices.
         rows, cols, weights = [], [], []
-        for t, x in enumerate(xs):
-            if not t or x is not xs[t-1]:
-                i, j, dist = neighbors(x, x, self_query=True)
-            offset = self.T+self.start[t]
-            rows.append(i+offset)
-            cols.append(j+offset)
-            weights.append(np.exp(-.01*dist))
+        grouped = _grouped(xs, xs, True)
+        if grouped is not None:
+            i, j, w = grouped
+            rows.append(i+self.T)
+            cols.append(j+self.T)
+            weights.append(w)
+        else:
+            for t, x in enumerate(xs):
+                if not t or x is not xs[t-1]:
+                    i, j, dist = neighbors(x, x, self_query=True)
+                offset = self.T+self.start[t]
+                rows.append(i+offset)
+                cols.append(j+offset)
+                weights.append(np.exp(-.01*dist))
         if method == 'MMTPL':
             i, j = np.triu_indices(self.T, 1)
             rows.append(i)
@@ -403,6 +438,9 @@ def _solve(g,p,a,f,freeze,initial,retry,rate,local_fraction):
 
 
 def queries(g, test):
+    grouped = _grouped(g.xs, test)
+    if grouped is not None:
+        return (np.vstack(test), *grouped)
     out = []
     for t, (x, q) in enumerate(zip(g.xs,test)):
         if t==0 or x is not g.xs[t-1] or q is not test[t-1]:
@@ -455,10 +493,19 @@ def metrics(y, pred):
                 undefined=int((~ok).sum()))
 
 
+@lru_cache(maxsize=4)
+def _weber(path):
+    import ctypes as ct
+    lib = ct.CDLL(path)
+    double = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
+    integer = np.ctypeslib.ndpointer(np.int64, flags='C_CONTIGUOUS')
+    lib.weber.restype = None
+    lib.weber.argtypes = [ct.c_int64,ct.c_int64,double,double,integer,integer,double,double]
+    return lib.weber
+
+
 def native_predict(theta, q):
     """Optional shared library, enabled explicitly via MTPL_WEBER_LIB."""
-    import ctypes as ct
-    import os
     if not os.environ.get('MTPL_WEBER_LIB'):
         return predict(theta,q)
     x,i,j,w = q
@@ -469,13 +516,9 @@ def native_predict(theta, q):
     ptr = np.r_[0,np.bincount(i).cumsum()]
     if np.any(np.diff(ptr)==0):
         raise ValueError('Missing query')
-    lib = ct.CDLL(os.environ['MTPL_WEBER_LIB'])
-    double = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
-    integer = np.ctypeslib.ndpointer(np.int64, flags='C_CONTIGUOUS')
-    lib.weber.restype = None
-    lib.weber.argtypes = [ct.c_int64,ct.c_int64,double,double,integer,integer,double,double]
+    kernel = _weber(os.environ['MTPL_WEBER_LIB'])
     out = np.empty(len(x))
     arr = np.ascontiguousarray
-    lib.weber(len(x),x.shape[1],arr(theta,float),arr(x,float),arr(ptr,np.int64),
-              arr(j,np.int64),arr(w,float),out)
+    kernel(len(x),x.shape[1],arr(theta,float),arr(x,float),arr(ptr,np.int64),
+           arr(j,np.int64),arr(w,float),out)
     return out

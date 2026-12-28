@@ -9,7 +9,7 @@ from scipy.linalg import eigh
 from voice_prior import VoicePrior, transform, voice_features
 
 
-def repeat_map(train, train_y):
+def repeat_map(train, train_y, *, regularization=.012, power=3):
     """Emphasize acoustic contrasts stable within short tied-score groups.
 
     Pool within-group scatter only for groups of 2 to 6 observations within
@@ -34,9 +34,9 @@ def repeat_map(train, train_y):
         df += int((counts[keep]-1).sum())
     if df < 16:
         return np.eye(16)
-    ridge = .012*np.eye(16)
+    ridge = regularization*np.eye(16)
     ratio, basis = eigh(z.T@z/len(z)+ridge, scatter/df+ridge)
-    mapping = basis*ratio**3
+    mapping = basis*ratio**power
     return mapping/max(np.std(z@mapping), 1e-10)
 
 

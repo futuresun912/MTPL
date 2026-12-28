@@ -76,13 +76,21 @@ class VoicePrior(Voice):
             reg[-1, -1] = 0.
             ridge = np.linalg.solve(self.gram+reg, self.cross[..., None])[..., 0]
             w = ridge + plan.noise*(self.prior-ridge)
-            residuals = []
-            for a, v, slope, chol in zip(self.g.xs, self.g.ys, w, self.systems, strict=True):
-                slope[-1] += .125*np.median(v-a@slope)
-                r = v-a@slope
-                residuals.append(r-.25*cho_solve(chol, r))
-            self.cache[key] = w, np.concatenate(residuals)
+            for x, y, slope in zip(self.g.xs, self.g.ys, w, strict=True):
+                slope[-1] += .125*np.median(y-x@slope)
+            self.cache[key] = w, None
         slope, residual = self.cache[key]
+        # A pure task pilot never uses the kernel residual. Keep the
+        # already fitted slopes and solve lazily for a subsequent local fit.
+        if plan.residual == 0:
+            return common_start(self.g, slope, np.zeros_like(self.g.y))
+        if residual is None:
+            residuals = []
+            for x, y, w, chol in zip(self.g.xs, self.g.ys, slope, self.systems, strict=True):
+                r = y-x@w
+                residuals.append(r-.25*cho_solve(chol, r))
+            residual = np.concatenate(residuals)
+            self.cache[key] = slope, residual
         return common_start(self.g, slope, plan.residual*residual)
 
 
