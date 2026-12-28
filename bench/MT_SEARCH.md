@@ -72,3 +72,27 @@ attempt to infer a temporal order. Results describe random holdouts only.
 For future forecasting, start from unnormalized series with chronological
 splits. Computer and Sales can have constant targets in a held-out task.
 Those tasks contribute to RMSE and MAE and are excluded from NMSE.
+
+## Parkinsons feature sensitivity
+
+The optional `--ratios` flag works for both MTPL and MMTPL. On the raw
+16-column voice input in [the loader](datasets.py), replace Jitter:DDP
+with Jitter(%)/Jitter(Abs) and Shimmer:DDA with Shimmer:APQ3/Shimmer:APQ11.
+Denominators are floored at 1e-12. This row-wise transformation requires
+no labels. The subsequent scaling and rank transforms still use only the
+current fitting partition. Report these results separately from the
+original voice features.
+
+~~~sh
+python bench/mt_search.py Parkinsons --ratios
+for seed in 60270 70270 100270
+do
+  python bench/paired_levels.py Parkinsons --ratios --seed "$seed"
+done
+~~~
+
+MTPL writes under results/mt_search/ratios. To audit, put the same
+three MTPL Parkinsons baseline studies and trial logs under its baseline
+subdirectory, then run
+`python bench/mt_compare.py results/mt_search/ratios --datasets Parkinsons`.
+The MMTPL output uses the ratios suffix described in [the paired guide](PAIRED.md).

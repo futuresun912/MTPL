@@ -1,7 +1,7 @@
 """Offline checks for mt_search. No external data or native modules needed."""
 import numpy as np
 import optuna
-from mt_search import NAMES, mixed_start, voice_features, offset_lags, experiment
+from mt_search import NAMES, mixed_start, voice_features, voice_ratios, offset_lags, experiment
 
 
 def check_mixed():
@@ -26,6 +26,14 @@ def check_mixed():
 
 
 def check_features():
+    raw = np.arange(1., 33.).reshape(2, 16)
+    saved = raw.copy()
+    labels = [np.zeros(len(raw))]
+    mapped, same = voice_ratios(([raw], labels))
+    assert same is labels and mapped[0].shape == raw.shape
+    np.testing.assert_array_equal(raw, saved)
+    np.testing.assert_allclose(mapped[0][:, 4], raw[:, 0]/raw[:, 1])
+    np.testing.assert_allclose(mapped[0][:, 10], raw[:, 7]/raw[:, 9])
     x = np.array([[0., 3., 1.], [0., 3., 1.], [1., 3., 1.], [2., 3., 1.]])
     q = np.array([[-5., 3., 1.], [2.5, 3., 1.]])
     a, b = voice_features([x], [q], True)

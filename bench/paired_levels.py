@@ -5,7 +5,7 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-from mt_search import voice_features, style_start
+from mt_search import voice_features, voice_ratios, style_start
 from scipy.linalg import cho_factor, cho_solve
 from scipy.spatial.distance import cdist
 
@@ -13,16 +13,6 @@ from repeated import partition, load
 from fast_models import Graph, Params, queries, fit, native_predict, metrics, dot, parameters
 from initializers import posterior
 from tune import save
-
-
-def voice_ratios(raw):
-    """Optional 16-column extension. Replace two nearly redundant measurements."""
-    x, y = raw
-    z = [a.copy() for a in x]
-    for a in z:
-        a[:, 4] = a[:, 0]/np.maximum(a[:, 1], 1e-12)
-        a[:, 10] = a[:, 7]/np.maximum(a[:, 9], 1e-12)
-    return z, y
 
 
 @dataclass(frozen=True)

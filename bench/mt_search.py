@@ -37,6 +37,16 @@ def mixed_start(xs, ys, slope, intercept):
     return np.einsum('tij,tj->ti', inverse, cross + penalty * shared)
 
 
+def voice_ratios(raw):
+    """Optional 16-column extension. Replace two nearly redundant measurements."""
+    x, y = raw
+    z = [a.copy() for a in x]
+    for a in z:
+        a[:, 4] = a[:, 0]/np.maximum(a[:, 1], 1e-12)
+        a[:, 10] = a[:, 7]/np.maximum(a[:, 9], 1e-12)
+    return z, y
+
+
 def voice_features(xs, queries, gaussian):
     """Within-subject training scales or Gaussian mid-ranks with tied values."""
     train, test = [], []
@@ -199,7 +209,13 @@ def main():
     ap.add_argument('--out', type=Path, default=Path('results/mt_search'))
     ap.add_argument('--cache', default='.cache')
     ap.add_argument('--validation-only', action='store_true')
+    ap.add_argument('--ratios', action='store_true',
+                    help='Parkinsons only. Save the voice-ratio extension under OUT/ratios')
     args = ap.parse_args()
+    if args.ratios:
+        if args.name != 'Parkinsons':
+            ap.error('--ratios requires Parkinsons')
+        args.out = args.out / 'ratios'
     seeds = [base+i for base in args.seeds for i in range(args.repeats)]
     if (not seeds or args.extra < 0 or min(seeds) < 0 or max(seeds) >= 2**32
             or len(set(seeds)) != len(seeds)):
@@ -213,6 +229,8 @@ def main():
         ap.error('Existing records, use another output directory')
     rows, logs = [], []
     raw = load(args.name, args.cache)
+    if args.ratios:
+        raw = voice_ratios(raw)
     for seed in seeds:
         out, trace = experiment(raw, args.name, seed, args.extra, args.validation_only)
         rows.extend(out)
