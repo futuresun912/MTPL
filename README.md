@@ -38,6 +38,19 @@ python bench/tune_octave.py MMTPL --trials 8 --warm-steps 2
 
 These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The MATLAB solvers and offline demos have no Optuna dependency.
 
+## Paired experiments
+
+The [experiment guide](bench/PAIRED.md) covers both batched Python solvers and the optional C++ edge kernel.
+
+| Method | Question | Workflow |
+|---|---|---|
+| MTPL | Do partially pooled estimates improve the starting coefficients? | [Warm starts on four regression datasets](bench/MT_SEARCH.md) |
+| MMTPL | Does the full model improve on independently tuned local and global models? | [Three-level comparison and factor balancing](bench/PAIRED.md) |
+| MMTPL | Can training-only derivative bounds limit RF1 errors? | [RMSE and NMSE validation](bench/RF_GUARD.md) |
+| MMTPL | Does stronger grouping translate to lower small-sample error? | [Paired graph exponents](bench/HALF_PAIR.md) |
+
+Each study saves the validation trials separately from held-out metrics. The scripts report unfavorable differences as well as improvements. Compare the fitted model with the warm start alone when interpreting these results.
+
 ## Additional validation and acceleration
 
 The [updated experiment guide](bench/REFINEMENT.md) includes a local ridge start for MTPL, optional fused-component updates for MMTPL, and independent validation of the global and local ablations. It explains the matched splits, training-only preprocessing and timing controls. The original APIs and demo commands remain available.
