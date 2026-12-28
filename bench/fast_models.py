@@ -211,14 +211,23 @@ def factors(g, a):
 
 
 def objective(g, a, f, p, *, dist=None):
-    z = design(g,a)
-    r = dot(z,combine(g,f))-g.y
+    path = os.environ.get('MTPL_FACTOR_LIB')
+    if path:
+        from fast_factor import block
+        r = block(path, g, a, f, p)
+    else:
+        z = design(g,a)
+        r = dot(z,combine(g,f))-g.y
     if dist is None:
         dist = g.dist(f)
     return r@r+p.factor*factors(g,a)+p.l1*np.abs(f).sum()+p.fusion*g.fusion_norm(dist), dist
 
 
 def step_factors(g, a, f, p, rate=1.):
+    path = os.environ.get('MTPL_FACTOR_LIB')
+    if path:
+        from fast_factor import block
+        return block(path, g, a, f, p, rate=rate)
     u = combine(g,f)
     if g.method == 'MMTPL':
         z = g.x*u
