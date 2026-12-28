@@ -322,15 +322,20 @@ def _solve(g,p,a,f,freeze,initial,retry,rate):
     for outer in range(p.outer):
         z = design(g,a)
         L,degree = g.laplacian(dist,p.fusion,p.smooth/(outer+1))
-        den = 4*np.abs(z)*np.abs(z).sum(axis=1,keepdims=True)
-        eta = rate/np.maximum(np.vstack([g.R.T@den,den])+2*degree[:,None],1e-12)
-        v = f
-        for _ in range(p.inner):
-            r = dot(z,combine(g,v))-g.y
-            grad = 2*r[:,None]*z
-            b = v-eta*(np.vstack([g.R.T@grad,grad])+L@v)
-            v = np.sign(b)*np.maximum(np.abs(b)-p.l1*eta,0)
-            v[freeze] = 0
+        path = os.environ.get('MTPL_PROX_LIB')
+        if path and g.stream is not None:
+            from proximal import update
+            v = update(path, g, z, f, L, degree, p, rate, freeze)
+        else:
+            den = 4*np.abs(z)*np.abs(z).sum(axis=1,keepdims=True)
+            eta = rate/np.maximum(np.vstack([g.R.T@den,den])+2*degree[:,None],1e-12)
+            v = f
+            for _ in range(p.inner):
+                r = dot(z,combine(g,v))-g.y
+                grad = 2*r[:,None]*z
+                b = v-eta*(np.vstack([g.R.T@grad,grad])+L@v)
+                v = np.sign(b)*np.maximum(np.abs(b)-p.l1*eta,0)
+                v[freeze] = 0
         new = step_factors(g,a,v,p,rate)
         candidate, new_dist = objective(g,new,v,p)
         if not np.isfinite(candidate):

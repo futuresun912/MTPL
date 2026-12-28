@@ -125,11 +125,14 @@ class Study:
             raise ArithmeticError('Invalid score')
         return scores
 
+    def options(self):
+        return pool(self.name)
+
     def select(self, xval, yval, seed, extra, parts):
         import optuna
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         q = queries(self.g, xval)
-        options = pool(self.name)
+        options = self.options()
         chosen, trace = {}, []
         for part in parts:
             sampler = optuna.samplers.TPESampler(seed=seed, n_startup_trials=len(options))
