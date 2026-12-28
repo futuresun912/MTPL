@@ -40,6 +40,10 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [cross-fitted Computer study](bench/ratings12.md) learns a calibration from four inner fits for each method. Validate both the original test split and three complete rotations through the ratings catalogue. In [the Parkinsons study](bench/voice12.md), MMTPL uses a projected training-graph correction and a bounded adjustment for repeated scores. A [separate diagnostic](bench/variance12.md) counts how often a random holdout can have very small variance.
+
+For [joint-only selection](bench/tune12.md), use the fixed grid or optional Optuna search. Both start from eight common profiles. The [speed checks](bench/speed12.md) compare identical workflows under different CPU schedules. [Training costs](bench/cost12.py) include the extra calibration fits. These Python experiments extend the published methods and leave the two MATLAB entry points unchanged.
+
 The [Computer calibration study](bench/ratings11.md) compares MTPL and MMTPL with their uncalibrated fits. It records undefined task NMSE, adds a pooled error ratio and repeats cross-validation so every rating is tested. The [Parkinsons study](bench/voice11.md) compares MMTPL with a matched local control and measures the penalty change at identical predictions.
 
 The [seven-size study](bench/power11.md) compares MMTPL fusion powers on SARCOS and RF1. These experiments are optional extensions. They keep the MATLAB solvers and defaults unchanged. The [pipeline benchmark](bench/check_pipeline.py) checks v10 numerical agreement and times individual operations separately from complete validation runs.
