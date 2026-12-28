@@ -40,6 +40,10 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [shared residual study](bench/TRANSFER.md) tests an MTPL low-rank start on Computer and MMTPL task corrections on Computer and Parkinsons. A local-only control receives the same task information. The joint-only API supports a fixed grid and warm-started Optuna tuning.
+
+The [small-sample update](bench/power10.md) keeps predictions at training centers fixed during a local proposal on RF1 and SARCOS. The [CPU benchmark](bench/check_cache.py) checks both methods with scalar and vectorized graph distances.
+
 The [MMTPL residual study](bench/RESIDUAL.md) starts with a task-linear predictor and compares joint refinement with a residual proposal and both single-level models. It includes a separate supervised acoustic transform and a fixed-profile replay.
 
 The [matched fusion study](bench/power9.md) compares direct and gradual regularization at both exponents on RF1 and SARCOS. The [full-fit benchmark](bench/check_speed.py) checks CPU time and numerical agreement for MTPL and MMTPL against the preceding native kernels.
