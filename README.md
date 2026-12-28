@@ -40,6 +40,10 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [local slope study](bench/SLOPES.md) compares MMTPL with its unoptimized start and independently tuned single-level models. It includes a 14-trial fixed grid, an Optuna search, a smaller local step and a check for duplicate global configurations.
+
+The [Housing study](bench/housing.md) compares MTPL and MMTPL on the same splits and separates changes to initialization from changes to input features. The [small-sample comparison](bench/power8.md) evaluates both MMTPL fusion exponents on RF1 and SARCOS. The [CPU checks](bench/check_reduced.py) measure training and metric calculation separately against the previous implementation.
+
 The [MMTPL decomposition study](bench/JOINT.md) tests the two levels on Computer, Parkinsons and WQ. It compares independently tuned models, identical profiles and single components of the fitted model. The [post-fit scaling audit](bench/factor_scale.md) checks both methods at fixed predictions. The [Weber benchmark](bench/weber.md) measures native prediction separately from training.
 
 The [matched initialization study](bench/CONTROLLED.md) compares both methods with independently tuned starting predictors on Computer and Parkinsons. It includes fixed and Optuna searches, MMTPL level ablations and a separate supervised extension for repeated rating designs.
