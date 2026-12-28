@@ -40,6 +40,10 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [MMTPL residual study](bench/RESIDUAL.md) starts with a task-linear predictor and compares joint refinement with a residual proposal and both single-level models. It includes a separate supervised acoustic transform and a fixed-profile replay.
+
+The [matched fusion study](bench/power9.md) compares direct and gradual regularization at both exponents on RF1 and SARCOS. The [full-fit benchmark](bench/check_speed.py) checks CPU time and numerical agreement for MTPL and MMTPL against the preceding native kernels.
+
 The [local slope study](bench/SLOPES.md) compares MMTPL with its unoptimized start and independently tuned single-level models. It includes a 14-trial fixed grid, an Optuna search, a smaller local step and a check for duplicate global configurations.
 
 The [Housing study](bench/housing.md) compares MTPL and MMTPL on the same splits and separates changes to initialization from changes to input features. The [small-sample comparison](bench/power8.md) evaluates both MMTPL fusion exponents on RF1 and SARCOS. The [CPU checks](bench/check_reduced.py) measure training and metric calculation separately against the previous implementation.
