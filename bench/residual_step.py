@@ -26,8 +26,8 @@ def grid(name):
         raise ValueError(name)
 
 
-def pooled_field(g, r, factors, cache):
-    """Project repeated-design residuals off the task model, then fit local slopes."""
+def designs(g, cache):
+    """Cache unique training designs and local ridge operators within a fold."""
     if 'designs' not in cache:
         z, idx, n = np.unique(g.x, axis=0, return_inverse=True, return_counts=True)
         dist = cdist(z, z, 'sqeuclidean')
@@ -37,7 +37,12 @@ def pooled_field(g, r, factors, cache):
         gram = z.T @ (z[None, :, :]*mask[:, :, None])
         weights = np.linalg.solve(gram+.01*np.eye(g.d), z.T[None, :, :]*mask[:, None, :])
         cache['designs'] = z, idx.ravel(), n, weights
-    z, idx, n, weights = cache['designs']
+    return cache['designs']
+
+
+def pooled_field(g, r, factors, cache):
+    """Project repeated-design residuals off the task model, then fit local slopes."""
+    z, idx, n, weights = designs(g, cache)
     means = np.bincount(idx, weights=r)/n
     contrast = means-z@np.linalg.lstsq(z, means, rcond=None)[0]
     return (weights@contrast)[idx]*factors/(factors**2+.001)
@@ -93,7 +98,13 @@ def accept(g, cfg, a, b, delta):
     return b, 0., old, old
 
 
-def train(study, p, cache, *, adaptive=True):
+def intercept(g, u, prediction):
+    mean = (g.R.T@(g.y-dot(g.x, prediction)))/np.bincount(g.task)
+    return np.divide(mean, u[:, -1], out=np.zeros_like(mean), where=abs(u[:, -1]) > 1e-10)
+
+
+def pilot_fit(study, p):
+    """Fit the common linear pilot once. Return its residuals and target config."""
     g, plan = study.g, p.plan
     rating = study.name == 'Computer'
     if g.method != 'MMTPL' or g.p != 1 or not np.all(g.x[:, -1] == 1.):
@@ -103,9 +114,7 @@ def train(study, p, cache, *, adaptive=True):
     a0, b0 = pair
     if np.any(b0[g.T:]):
         raise ValueError('Expected a linear start')
-    empty = dict(initial='', proposal='', fitted='', final='', steps='', fraction_used='',
-                 gain_mean='', gain_sd='', centered='', local_rms='')
-    models = {'start': (parameters(g, a0, b0), empty)}
+    start = parameters(g, a0, b0)
     if rating:
         a0[:, -1] /= 32.
         b0[:, -1] *= 32.
@@ -117,7 +126,21 @@ def train(study, p, cache, *, adaptive=True):
     if not np.isfinite(hist).all() or np.any(np.diff(hist) > 0):
         raise ArithmeticError('Nonmonotone pilot')
     a, b = info['pair']
-    residual = g.y-dot(g.x, theta)
+    # A separate, weaker penalty regime admits new edges from an exactly
+    # fused start. Never compare a pilot loss to a target loss.
+    cfg = replace(pilot, outer=2, factor=pilot.factor/REDUCTION,
+                  fusion=pilot.fusion/REDUCTION, l1=pilot.l1/REDUCTION)
+    return start, a, b, g.y-dot(g.x, theta), cfg
+
+
+def train(study, p, cache, *, adaptive=True, capture=None, parts=('full', 'local', 'global', 'plain')):
+    """Optionally retain pilot and refinement states for paired experiments."""
+    start, a, b, residual, cfg = pilot_fit(study, p)
+    g, plan = study.g, p.plan
+    rating = study.name == 'Computer'
+    empty = dict(initial='', proposal='', fitted='', final='', steps='', fraction_used='',
+                 gain_mean='', gain_sd='', centered='', local_rms='')
+    models = {'start': (start, empty)}
     if rating:
         field = pooled_field(g, residual, a[g.task], cache)
         gain = np.full(g.T, plan.residual)
@@ -125,14 +148,13 @@ def train(study, p, cache, *, adaptive=True):
         field, gain = voice_direction(g, residual, a[g.task], cache, plan.residual)
         if not adaptive:
             gain = np.full(g.T, plan.residual)
-    # A separate, weaker penalty regime admits new edges from an exactly
-    # fused start. Never compare a pilot loss to a target loss.
-    cfg = replace(pilot, outer=2, factor=pilot.factor/REDUCTION,
-                  fusion=pilot.fusion/REDUCTION, l1=pilot.l1/REDUCTION)
     rate = .25 if rating else .0625
     delta = np.zeros_like(b)
     delta[g.T:] = field*gain[g.task, None]
     moved, fraction, old, new = accept(g, cfg, a, b, delta)
+
+    if capture is not None:
+        capture.update(a=a, b=b, residual=residual, cfg=cfg)
 
     def add(label, u, v, first, proposed, fitted, last, steps, fraction, center=0.):
         losses = [first, proposed, fitted, last]
@@ -145,9 +167,12 @@ def train(study, p, cache, *, adaptive=True):
             initial=first, proposal=proposed, fitted=fitted, final=last, steps=steps,
             fraction_used=fraction, gain_mean=gain.mean(), gain_sd=gain.std(),
             centered=center, local_rms=rms)
+        if capture is not None:
+            capture[label] = u, v
 
     add('proposal', a, moved, old, new, new, new, 0, fraction)
-    for part in ('full', 'local', 'global', 'plain'):
+
+    for part in parts:
         first, proposed, v, scale = old, new, moved, fraction
         if part == 'local':
             v, scale, first, proposed = accept(g, cfg, a, fold(g, b), delta)
@@ -166,8 +191,7 @@ def train(study, p, cache, *, adaptive=True):
             add(label, u, v, first, proposed, h[-1], h[-1], steps, scale)
         # A task-wide intercept correction. Also allow the local-only
         # control the same shift, represented as equal changes per task.
-        mean = (g.R.T@(g.y-dot(g.x, prediction)))/np.bincount(g.task)
-        offset = np.divide(mean, u[:, -1], out=np.zeros_like(mean), where=abs(u[:, -1]) > 1e-10)
+        offset = intercept(g, u, prediction)
         change = np.zeros_like(v)
         if part == 'local':
             change[g.T:, -1] = offset[g.task]
