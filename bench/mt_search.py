@@ -47,6 +47,36 @@ def voice_ratios(raw):
     return z, y
 
 
+def _midranks(a, b):
+    """Sort all subject columns together, preserving the original tie rule."""
+    rows, d = a.shape[0], a.shape[1]-1
+    values = a[:, :d].T
+    order = np.argsort(values, axis=1, kind='stable')
+    cols = np.arange(d)[:, None]
+    ranked = values[cols, order]
+    if np.all(ranked[:, 1:] != ranked[:, :-1]):
+        scores = ndtri((np.arange(rows)+.5)/rows)
+        a[order, cols] = scores
+        for j in range(d):
+            b[:, j] = np.interp(b[:, j], ranked[j], scores)
+        return
+    # Identify contiguous equal-value runs, including the first in each
+    # column. A run spanning zero-based positions [i, i+n) scores at
+    # (i+n/2) / rows, exactly as with cumsum(n)-n/2 per column.
+    first = np.ones_like(ranked, dtype=bool)
+    first[:, 1:] = ranked[:, 1:] != ranked[:, :-1]
+    starts = np.flatnonzero(first)
+    counts = np.diff(starts, append=ranked.size)
+    scores = ndtri((starts % rows+.5*counts)/rows)
+    a[order, cols] = np.repeat(scores, counts).reshape(d, rows)
+    endpoints = np.cumsum(first.sum(axis=1))
+    unique = ranked[first]
+    lo = 0
+    for j, hi in enumerate(endpoints):
+        b[:, j] = np.interp(b[:, j], unique[lo:hi], scores[lo:hi])
+        lo = hi
+
+
 def voice_features(xs, queries, gaussian):
     """Within-subject training scales or Gaussian mid-ranks with tied values."""
     train, test = [], []
@@ -56,7 +86,10 @@ def voice_features(xs, queries, gaussian):
         scale[scale < 1e-10] = 1.
         mu[-1] = 0.
         a, b = (x-mu)/scale, (q-mu)/scale
-        if gaussian:
+        if (gaussian and len(a) and a.shape[1] >= 5 and a.size <= 1_048_576 and
+                a.dtype == np.float64 and np.isfinite(a).all()):
+            _midranks(a, b)
+        elif gaussian:
             for j in range(a.shape[1]-1):
                 v, inv, n = np.unique(a[:, j], return_inverse=True, return_counts=True)
                 scores = ndtri((n.cumsum() - .5*n) / len(a))

@@ -52,35 +52,42 @@ def fusion_cost(r):
 
 
 def audit(tests, trace, version, base, profiles, missing):
-    expected = set(range(base, base+RUNS))
+    return check_grid(tests, trace, version, base, profiles, missing,
+                      arms=ARMS, columns_log=LOG, validate=diagnostic, runs=RUNS)
+
+
+def check_grid(tests, trace, version, base, profiles, missing, *,
+               arms, columns_log, validate, runs):
+    """Verify paired trials sharing the first three proposal diagnostics."""
+    expected = set(range(base, base+runs))
     grid_rows, result = {}, {}
     columns = {'version', 'seed', 'n_train', 'n_val', 'arm', 'trial', 'validation',
-               *fields(profiles[0]), *LOG}
+               *fields(profiles[0]), *columns_log}
     for r in trace+tests:
         check(int(r['seed']) in expected and r['version'] == version and
               (int(r['n_train']), int(r['n_val'])) == (4111, 1174), 'Split mismatch')
     for r in trace:
         key = seed, arm, i = int(r['seed']), r['arm'], int(r['trial'])
-        check(set(r) == columns and key not in grid_rows and arm in ARMS and
+        check(set(r) == columns and key not in grid_rows and arm in arms and
               0 <= i < len(profiles), 'Duplicate or invalid trial')
         check(all(float(r[k]) == v for k, v in fields(profiles[i]).items()),
               'Profile mismatch')
         check(0 <= float(r['validation']) < float('inf'), 'Invalid validation')
-        diagnostic(r)
+        validate(r)
         grid_rows[key] = r
-    check(len(grid_rows) == RUNS*len(profiles)*len(ARMS), 'Incomplete grid')
+    check(len(grid_rows) == runs*len(profiles)*len(arms), 'Incomplete grid')
     index = {}
     for seed in expected:
         for i in range(len(profiles)):
             full, local = [grid_rows[seed, arm, i] for arm in ('full', 'local')]
-            check(all(full[k] == local[k] for k in LOG[:3]), 'Unequal proposal')
-        for arm in ARMS:
+            check(all(full[k] == local[k] for k in columns_log[:3]), 'Unequal proposal')
+        for arm in arms:
             index[seed, arm] = min(range(len(profiles)),
                                    key=lambda i: float(grid_rows[seed, arm, i]['validation']))
     for r in tests:
         key = seed, policy, arm = int(r['seed']), r['policy'], r['arm']
         check(set(r) == columns | {'policy', 'n_test', *ERRORS, 'undefined'} and
-              key not in result and policy in POLICIES and arm in ARMS, 'Invalid test row')
+              key not in result and policy in POLICIES and arm in arms, 'Invalid test row')
         i = index[seed, 'full' if policy == 'at_full' else arm]
         check(all(r[k] == v for k, v in grid_rows[seed, arm, i].items()), 'Selection error')
         n = int(r['undefined'])
@@ -89,9 +96,9 @@ def audit(tests, trace, version, base, profiles, missing):
         check(all(0 <= float(r[k]) < float('inf') for k in ERRORS) and
               float(r['mae']) <= float(r['rmse'])+1e-12, 'Invalid test error')
         result[key] = r
-    check(len(result) == RUNS*len(POLICIES)*len(ARMS), 'Missing tests')
+    check(len(result) == runs*len(POLICIES)*len(arms), 'Missing tests')
     for seed in expected:
-        for arm in ARMS:
+        for arm in arms:
             a, b = (result[seed, p, arm] for p in POLICIES)
             if a['trial'] == b['trial']:
                 check(all(a[k] == b[k] for k in ERRORS), 'Inconsistent repeated test')

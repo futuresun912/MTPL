@@ -94,7 +94,7 @@ def adjust(g, u, v, slope, part):
     return correction
 
 
-def update(g, p, state, cache, version, local_direction, parts):
+def update(g, p, state, cache, version, local_direction, parts, *, capture=None):
     a, b, cfg = state['a'], state['b'], state['cfg']
     if 'acoustic' not in cache:
         cache['acoustic'] = systems(g, version)
@@ -104,6 +104,8 @@ def update(g, p, state, cache, version, local_direction, parts):
     moved, step, first, new = accept(g, cfg, a, b, delta)
     proposal = parameters(g, a, moved)
     slope = transport(g, proposal, cache)
+    if capture is not None:
+        capture.update(moved=moved, slope=slope, pilot=first, proposal=new, accepted=step)
     models = {'proposal': (proposal, {})}
     for part in parts:
         # Both arms start from the same predictor. The loss can differ.
@@ -159,12 +161,17 @@ def models(study, p, cache, version, *, full_only=False):
 
 
 def search(study, val, truth, version):
+    return search_paired(study, val, truth, version, grid(NAME), ARMS, models)
+
+
+def search_paired(study, val, truth, version, profiles, arms, fit_models):
+    """Keep the same first-minimum rule across versions and all controls."""
     q = queries(study.g, val)
     winners, fixed, trials, cache = {}, {}, [], {}
-    for i, p in enumerate(grid(NAME)):
-        group = models(study, p, cache, version)
+    for i, p in enumerate(profiles):
+        group = fit_models(study, p, cache, version)
         current = {}
-        for label in ARMS:
+        for label in arms:
             theta, log = group[label]
             cost = study.score(theta, q, truth)['rmse']
             if not np.isfinite(cost):
@@ -181,10 +188,17 @@ def search(study, val, truth, version):
 
 
 def run(data, seed, version, *, development=False):
+    return run_paired(data, seed, version, search, development=development)
+
+
+def run_paired(data, seed, version, select, *, development=False):
+    """Use one split, score on the test partition only after validation."""
+    if version not in VERSIONS:
+        raise ValueError('Unknown voice coordinates')
     mod = voice9 if version == 'metric' else voice_prior
     x, y = partition(*data, NAME, 'MMTPL', seed)
     study, val = mod.prepare(x[0], y[0], x[1])
-    picked, trace = search(study, val, y[1], version)
+    picked, trace = select(study, val, y[1], version)
     meta = dict(version=version, seed=seed, n_train=study.g.n, n_val=sum(map(len, y[1])))
     history = [dict(**meta, **r) for r in trace]
     if development:
