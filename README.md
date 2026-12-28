@@ -44,13 +44,17 @@ The Python studies extend the published algorithms. Use the [data guide](bench/D
 
 | Study | Methods | What to check |
 |---|---|---|
-| [Computer calibration and timing](bench/ratings13.md) | MTPL and MMTPL | Compare the optimized four-fold path with the previous implementation, then measure two folds separately. |
-| [Matched loading budgets](bench/voice13.md) | MMTPL | Count shared and local slots, compare against both dense controls and verify lossless parameter storage. |
-| [Small-sample validation](bench/power13.md) | MMTPL | Compare p = 1 and p = 1/2 on RF1 and SARCOS, with three validation sizes and automatic exponent selection. |
+| [Computer validation and covariance](bench/ratings14.md) | MTPL and MMTPL | Compare the four-fold workflow with v13 and test the optional batched LDLᵀ solver. |
+| [Tight loading budgets and day holdouts](bench/voice14.md) | MMTPL | Compare shared and local rows at the same storage limit. Check effective zeros, repeated recording days, near-zero test variance and Optuna. |
+| [Task-specific starts and short fits](bench/power14.md) | MMTPL | Compare both fusion exponents on RF1 and SARCOS. Check the raw start, short run and continuation before enabling extra steps. |
 | [Warm grid and Optuna](bench/tune12.md) | MTPL and MMTPL | Replay validation decisions and compare equal outer search budgets. |
+
+The optional studies have different tradeoffs. A smaller training objective can accompany a higher test error. On Parkinsons, compare the compact joint model with both the equally compact local model and the unrestricted dense fit. The random row split can place recordings from one subject and day in multiple partitions. The grouped experiment keeps those days separate.
 
 <details>
 <summary>Earlier experiments and ablation guides</summary>
+
+The v13 studies cover [four-fold and two-fold timing](bench/ratings13.md), [sparse loading storage](bench/voice13.md) and [automatic exponent selection](bench/power13.md). To repeat the original v13 timing comparison with its exact code, use commit `8466894821cee04623f15f5b794bfd19599e9a86`.
 
 The [cross-fitted Computer study](bench/ratings12.md) learns a calibration from four inner fits for each method. Validate both the original test split and three complete rotations through the ratings catalogue. In [the Parkinsons study](bench/voice12.md), MMTPL uses a projected training-graph correction and a bounded adjustment for repeated scores. A [separate diagnostic](bench/variance12.md) counts how often a random holdout can have very small variance.
 
