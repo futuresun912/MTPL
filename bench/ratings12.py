@@ -1,12 +1,16 @@
 """Cross-fitted calibration directions for the two Computer solvers."""
 from argparse import ArgumentParser
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from audit_tuning import check
-from fast_models import native_predict, parameters, queries
-from ratings11 import (candidates, evaluate, original, prepare, prepare_step, profile,
+from fast_models import Graph, native_predict, parameters, queries
+from rating_prior import RatingStudy
+from residual_step import designs
+from ratings11 import (candidates, evaluate, original, prepare_step, profile,
                        proposal, update)
 from ratings11_oof import blocks
 from repeated import load, partition
@@ -20,14 +24,51 @@ RUNS = 20
 LOSS = ('initial', 'final', 'fraction')
 
 
-def features(f, theta, setup):
+class _RatingData:
+    """The warm start needs MMTPL-shaped rows, but no MMTPL graph for MTPL."""
+    initialize = RatingStudy.initialize
+    score = RatingStudy.score
+
+    def __init__(self, g, y, mu, fields):
+        self.name, self.y, self.mu = 'Computer', y, mu
+        self.cache = {}
+        if g.method == 'MMTPL':
+            self.g = g
+        else:
+            # Only for the common warm start. Optimization always uses g itself.
+            self.g = SimpleNamespace(method='MMTPL', T=g.T, d=g.d, n=g.n, x=g.x,
+                                     y=g.y, xs=g.xs, task=g.task)
+        # Share the training design inverse index with the residual graph step.
+        _, ids, counts, _ = designs(g, fields)
+        x = g.x.reshape(g.T, -1, g.d)
+        target = y
+        if (not np.isfinite(target).all() or not np.isfinite(x).all() or
+                target.shape != x.shape[:2] or not np.all(x[:, :, -1] == 1)):
+            raise ValueError('Invalid ratings or intercept')
+        self._stats = (x, target, ids, counts, target.mean(), target.var(1),
+                       x.transpose(0, 2, 1)@x)
+
+
+def prepare(method, x, y, query, *, catalogue=None):
+    """Build only the requested graph and cache training-only design statistics."""
+    target = np.stack(y)
+    mu = target.mean(1)
+    g = Graph(x, [v-m for v, m in zip(y, mu, strict=True)], method)
+    fields = {} if catalogue is None else {'designs': catalogue}
+    study = _RatingData(g, target, mu, fields)
+    return SimpleNamespace(g=g, study=study, fields=fields,
+                           q=None if query is None else queries(g, query))
+
+
+def features(f, theta, setup, q=None):
     """Summarize prediction uncertainty using a training catalogue only."""
     g = f.g
     _, pred, y, sd, contrast = setup
-    q = f.fields['catalogue'][0][0].reshape(g.T, pred.shape[1], -1)
+    if q is None:
+        q = f.fields['catalogue'][0][0].reshape(g.T, pred.shape[1], -1)
     # Student-average coefficient is only used for calibration covariates.
     w = theta.reshape(g.T, y.shape[1], g.d).mean(1)
-    fit = np.einsum('tnd,td->tn', np.stack(g.xs), w)
+    fit = np.einsum('tnd,td->tn', g.x.reshape(g.T, -1, g.d), w)
     mu = f.study.mu[:, None]
     sd = sd[:, None]
     r = pred+mu
@@ -39,8 +80,10 @@ def features(f, theta, setup):
     confidence = (noise-.75*sd)/(sd+.35)
     h = np.maximum(sd, .7)
 
+    centered = contrast-contrast.max(axis=2, keepdims=True)
+
     def anchor(k):
-        weights = np.exp((contrast-contrast.max(axis=2, keepdims=True))/k)
+        weights = np.exp(centered/k)
         weights /= weights.sum(axis=2, keepdims=True)
         return np.einsum('tnm,tm->tn', weights, y)-pred
 
@@ -63,26 +106,61 @@ def features(f, theta, setup):
     return np.stack(np.broadcast_arrays(*terms), axis=-1), q
 
 
-def inner(x, y, method, held):
+def inner(x, y, method, held, *, catalogue=None):
     """Mask the same positions of each student's permuted training block."""
     keep = np.ones(x.shape[1], bool)
     keep[held] = False
-    f = prepare(method, list(x[:, keep]), list(y[:, keep]), list(x[:, held]))
+    subset = None
+    if catalogue is not None:
+        # Reuse only design geometry. Every design must occur in the
+        # remaining training rows, and counts must exclude masked rows.
+        z, ids, _, weights = catalogue
+        used = ids.reshape(-1, keep.size)[:, keep].ravel()
+        count = np.bincount(used, minlength=len(z))
+        check(count.min() > 0, 'Incomplete inner training catalogue')
+        subset = z, used, count, weights
+    f = prepare(method, list(x[:, keep]), list(y[:, keep]), None, catalogue=subset)
     # A single fixed profile for all inner fits, independent of validation.
     pair = original(f, candidates(method)[1])[1]
-    setup = prepare_step(f.g, pair, f.fields)
-    terms, z = features(f, parameters(f.g, *pair), setup)
+    g = f.g
+    theta = parameters(g, *pair)
+    if os.environ.get('MTPL_WEBER_LIB'):
+        # The native solver stops per query. Evaluate just the masked designs.
+        # The NumPy solver tests a global maximum and retains the full catalogue.
+        z, ids, _, _ = f.fields['designs']
+        unseen = np.ones((g.T, len(z)), bool)
+        unseen[g.task, ids] = False
+        hidden = x[:, held]
+        if catalogue is None:
+            matches = (z[None, None, :, :] == hidden[:, :, None, :]).all(-1)
+            valid = (matches & unseen[:, None, :]).sum(-1) == 1
+        else:
+            ids = catalogue[1].reshape(g.T, -1)[:, held]
+            valid = unseen[np.arange(g.T)[:, None], ids]
+        check(valid.all(), 'Incomplete inner training catalogue')
+        q = queries(g, list(hidden))
+        pred = native_predict(theta, q).reshape(g.T, -1)
+        target = g.y.reshape(g.T, -1)
+        sd = target.std(1)
+        contrast = -((pred[:, :, None]-target[:, None, :])**2)/(sd*sd+.2)[:, None, None]
+        terms, _ = features(f, theta, (None, pred, target, sd, contrast), hidden)
+        return terms, y[:, held]-f.study.mu[:, None]-pred
+    setup = prepare_step(g, pair, f.fields)
+    terms, z = features(f, theta, setup)
     match = (z[:, :, None, :] == x[:, None, held, :]).all(-1)
     check((match.sum(axis=1) == 1).all(), 'Incomplete inner training catalogue')
     idx = np.arange(f.g.T)[:, None], match.argmax(1)
     return terms[idx], y[:, held]-f.study.mu[:, None]-setup[1][idx]
 
 
-def learn(f):
-    """Use four inner fits once per training fold, pooled over all students."""
-    x, y = np.stack(f.g.xs), np.stack(f.study.y)
-    rows = [inner(x, y, f.g.method, held)
-            for held in np.array_split(np.arange(x.shape[1]), 4)]
+def learn(f, *, folds=4):
+    """Pool masked training residuals. Four fits by default, two for a smaller budget."""
+    if folds not in (2, 4) or not isinstance(folds, (int, np.integer)):
+        raise ValueError('Choose two or four calibration folds')
+    x, y = f.g.x.reshape(f.g.T, -1, f.g.d), np.stack(f.study.y)
+    catalogue = designs(f.g, f.fields)
+    rows = [inner(x, y, f.g.method, held, catalogue=catalogue)
+            for held in np.array_split(np.arange(x.shape[1]), folds)]
     terms, residual = (np.concatenate(block, axis=1) for block in zip(*rows, strict=True))
     weights = (1.+residual.std(axis=1))**(-.5)
     design = (terms*weights[:, None, None]).reshape(-1, terms.shape[-1])
@@ -158,7 +236,7 @@ def run(raw, method, seed, *, predictions=None):
         labels = [np.concatenate(pair) for pair in zip(*y[:2], strict=True)]
         f = prepare(method, train, labels, x[2])
         beta = learn(f)
-    q = queries(f.g, x[2])
+    q = f.q if refit else queries(f.g, x[2])
     tests, states = [], {}
     for arm, (row, theta, p) in best.items():
         if refit and row['trial'] not in states:

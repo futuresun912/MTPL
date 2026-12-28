@@ -42,7 +42,7 @@ def diagnostic(r):
         check(v['unbalanced'] <= v['proposal'], 'Invalid shared start')
 
 
-def replay(data, version, seed, by_arm, profiles):
+def replay(data, version, seed, by_arm, profiles, *, fit_models=models, analyze=ANALYZE):
     """Refit a single profile, keeping all arms at full's validation choice."""
     x, y = partition(*data, NAME, 'MMTPL', seed)
     mod = voice9 if version == 'metric' else voice_prior
@@ -51,7 +51,7 @@ def replay(data, version, seed, by_arm, profiles):
     _, test = mod.acoustic_coordinates(x[0], x[2], *extra)
     qv, qt = queries(study.g, val), queries(study.g, test)
     trial = int(by_arm['full']['trial'])
-    group = models(study, profiles[trial], {}, version)
+    group = fit_models(study, profiles[trial], {}, version)
     n = np.array(list(map(len, y[2])))
     var = np.array([a.var(ddof=1) for a in y[2]])
     mass = repeated_scores(study.g.ys)[0]
@@ -64,7 +64,7 @@ def replay(data, version, seed, by_arm, profiles):
         for key, value in dict(validation=validation, **log, **scores).items():
             check(isclose(value, float(row[key]), rel_tol=1e-10, abs_tol=1e-11),
                   f'{version} {seed} {arm} {key} replay failed')
-        if arm not in ANALYZE:
+        if arm not in analyze:
             continue
         pred = native_predict(theta, qt)+np.repeat(study.mu, n)
         errors = pred-np.concatenate(y[2])
@@ -78,11 +78,11 @@ def replay(data, version, seed, by_arm, profiles):
     return records
 
 
-def subject_summary(items, selected):
+def subject_summary(items, selected, *, analyze=ANALYZE):
     """Check task reconstruction separately from the independently tuned scores."""
     reference, result = {}, []
-    check(set(r['arm'] for r in items) == set(ANALYZE), 'Task arms')
-    for arm in ANALYZE:
+    check(set(r['arm'] for r in items) == set(analyze), 'Task arms')
+    for arm in analyze:
         records = [r for r in items if r['arm'] == arm]
         chosen = {k: rows[arm] for k, rows in selected.items()}
         check_tasks(records, chosen)
@@ -111,7 +111,7 @@ def subject_summary(items, selected):
     return result
 
 
-def summarize(rows, version, batch):
+def summarize(rows, version, batch, *, arms=ARMS):
     seeds = sorted({s for s, _, _ in rows})
     out = []
     for policy in POLICIES:
@@ -121,7 +121,7 @@ def summarize(rows, version, batch):
             current = values('full')
             both = sum(f < min(g, l) for f, g, l in
                        zip(current, values('global'), values('local'), strict=True))
-            for arm in ARMS[:-1]:
+            for arm in arms[:-1]:
                 other = values(arm)
                 delta = [f-c for f, c in zip(current, other, strict=True)]
                 out.append(dict(version=version, batch=batch, policy=policy, metric=metric,

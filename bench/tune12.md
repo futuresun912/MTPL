@@ -57,3 +57,29 @@ errors must match its corresponding arm inside the v12 experiment.
 `skip_speedup` is median time with the v12 comparisons divided by
 median time for the joint fit alone. Three repeats quantify the observed
 cost on that host, with limited precision.
+
+## Optional calibration and sparsity settings
+
+Use `--folds 2` on [Computer](ratings13.md) to reduce inner fits or
+`--sparse` on [Parkinsons](voice13.md) to apply the loading budget.
+Without these flags the original four-fold and dense settings remain
+active. The following supplemental comparison reuses the five v12
+seeds for a paired grid and TPE check. It is separate from the primary
+budgets and ablations. Both variants can also be used with a single
+`--mode`. The offline comparison expects both modes.
+
+~~~sh
+out=results/tune13
+for method in MTPL MMTPL
+do
+    python bench/tune12.py "$method" --folds 2 --out "$out"
+done
+for version in residual metric
+do
+    python bench/tune12.py "$version" --sparse --out "$out"
+done
+python bench/audit_tune12.py "$out" --variants
+~~~
+
+In Python use `run(raw, 'MTPL', seed, folds=2)` or
+`run(raw, 'metric', seed, sparse=True)` from `tune12`.

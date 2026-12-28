@@ -59,7 +59,7 @@ def changes(g, u, z, cache):
     return local, stable, deviation, np.count_nonzero(t)
 
 
-def refine(g, p, state, start, cache, part, *, ablate=False):
+def refine(g, p, state, start, cache, part, *, ablate=False, capture=None):
     a, cfg = state['a'], state['cfg']
     b = start['moved']
     if part == 'full':
@@ -93,6 +93,8 @@ def refine(g, p, state, start, cache, part, *, ablate=False):
     z, step, loss = joint_correction(g, cfg, u, v, delta, history[0])
     if not (0 <= loss <= history[0]) or (part == 'local' and z[:g.T].any()):
         raise ArithmeticError('Invalid objective or ablation')
+    if capture is not None:
+        capture.update(factors=u, loadings=z)
     result[part] = parameters(g, u, z), dict(
         pilot=start['pilot'], proposal=start['proposal'], accepted=start['accepted'],
         unbalanced=unbalanced, scale=scale, initial=history[0], alternating=history[-1],
@@ -130,12 +132,13 @@ def run(data, seed, version, *, development=False):
     return voice11.run_paired(data, seed, version, search, development=development)
 
 
-if __name__ == '__main__':
-    ap = ArgumentParser(description=__doc__)
+def cli(run, description, destination, bases):
+    """Shared CLI for paired studies with the same two pipelines and stress split."""
+    ap = ArgumentParser(description=description)
     ap.add_argument('version', choices=VERSIONS)
     ap.add_argument('--cache', default='.cache')
-    ap.add_argument('--out', type=Path, default=Path('results/voice12'))
-    ap.add_argument('--bases', type=int, nargs='+', default=BASES)
+    ap.add_argument('--out', type=Path, default=Path(destination))
+    ap.add_argument('--bases', type=int, nargs='+', default=bases)
     ap.add_argument('--runs', type=int, default=RUNS)
     ap.add_argument('--validation-only', action='store_true')
     ap.add_argument('--stress', action='store_true', help='Separate retrospective v11 split')
@@ -160,3 +163,7 @@ if __name__ == '__main__':
             save(log, trace)
             save(dest, tests)
             print(args.version, seed, flush=True)
+
+
+if __name__ == '__main__':
+    cli(run, __doc__, 'results/voice12', BASES)

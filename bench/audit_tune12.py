@@ -45,9 +45,17 @@ def replay_case(case, tests, trace):
                    ties=sum(d == 0 for d in deltas))
 
 
-def audit(folder):
-    summary = [r for case in CASES for r in replay_case(case, *files(folder, case))]
-    dest = folder/'summary.csv'
+def audit(folder, *, variants=False):
+    summary = []
+    for case in CASES:
+        suffix, variant = ('_two', 'two_folds') if case in CASES[:2] else ('_sparse', 'sparse')
+        tests, trials = files(folder, case + (suffix if variants else ''))
+        if variants:
+            for r in tests+trials:
+                check(r.pop('variant', None) == variant, 'Unexpected calibration or sparsity setting')
+        for row in replay_case(case, tests, trials):
+            summary.append(dict(row, variant=variant) if variants else row)
+    dest = folder/('variants.csv' if variants else 'summary.csv')
     if dest.exists():
         check(read(dest) == [{k: str(v) for k, v in r.items()} for r in summary],
               'Tuning summary mismatch')
@@ -59,4 +67,6 @@ def audit(folder):
 if __name__ == '__main__':
     ap = ArgumentParser(description=__doc__)
     ap.add_argument('folder', type=Path)
-    audit(ap.parse_args().folder)
+    ap.add_argument('--variants', action='store_true', help='Two-fold ratings and sparse voice')
+    args = ap.parse_args()
+    audit(args.folder, variants=args.variants)
