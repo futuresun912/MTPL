@@ -40,6 +40,8 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [MMTPL decomposition study](bench/JOINT.md) tests the two levels on Computer, Parkinsons and WQ. It compares independently tuned models, identical profiles and single components of the fitted model. The [post-fit scaling audit](bench/factor_scale.md) checks both methods at fixed predictions. The [Weber benchmark](bench/weber.md) measures native prediction separately from training.
+
 The [matched initialization study](bench/CONTROLLED.md) compares both methods with independently tuned starting predictors on Computer and Parkinsons. It includes fixed and Optuna searches, MMTPL level ablations and a separate supervised extension for repeated rating designs.
 
 The [small-sample study](bench/power_path.md) checks how the MMTPL exponent interacts with the iteration budget on SARCOS and RF1. The [optional C++ factor update](bench/fast_factor.md) covers both batched solvers and includes numerical checks and paired CPU timing.
