@@ -40,6 +40,8 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 ## Paired experiments
 
+The [robust initialization guide](bench/ROBUST.md) covers MTPL on School and MMTPL on Computer, WQ and Parkinsons. It also includes validation-selected starting models for small samples, a synthetic boundary test, and an optional C++ coefficient update for both methods.
+
 The [experiment guide](bench/PAIRED.md) covers both batched Python solvers and the optional C++ edge kernel.
 
 | Method | Question | Workflow |
