@@ -1,5 +1,7 @@
 """Cross-fitted calibration directions for the two Computer solvers."""
 from argparse import ArgumentParser
+import ctypes as ct
+from functools import lru_cache
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +12,7 @@ from audit_tuning import check
 from fast_models import Graph, native_predict, parameters, queries
 from rating_prior import RatingStudy
 from residual_step import designs
-from ratings11 import (candidates, evaluate, original, prepare_step, profile,
+from ratings11 import (candidates, catalogue, evaluate, original, prepare_step, profile,
                        proposal, update)
 from ratings11_oof import blocks
 from repeated import load, partition
@@ -24,6 +26,27 @@ RUNS = 20
 LOSS = ('initial', 'final', 'fraction')
 
 
+@lru_cache(maxsize=4)
+def _posterior(path):
+    """Use LDLᵀ only for well-resolved systems in the Computer posterior."""
+    fn = ct.CDLL(path).rating_cov
+    matrix = np.ctypeslib.ndpointer(np.float64, ndim=3, flags=('C_CONTIGUOUS', 'ALIGNED'))
+    fn.argtypes = [ct.c_int64, matrix, matrix]
+    fn.restype = ct.c_int
+    identity = np.eye(14)
+
+    def inverse(a):
+        if a.ndim == 3 and a.shape[1:] == (14, 14) and a.dtype == np.float64 and len(a):
+            result = np.empty(a.shape)
+            if not fn(len(a), np.require(a, requirements=['C', 'A']), result):
+                # Check both triangles of the original input, even though
+                # the symmetric kernel only reads its lower triangle.
+                if np.max(np.abs(a @ result - identity)) <= 1e-10:
+                    return result
+        return np.linalg.inv(a)
+    return inverse
+
+
 class _RatingData:
     """The warm start needs MMTPL-shaped rows, but no MMTPL graph for MTPL."""
     initialize = RatingStudy.initialize
@@ -32,6 +55,8 @@ class _RatingData:
     def __init__(self, g, y, mu, fields):
         self.name, self.y, self.mu = 'Computer', y, mu
         self.cache = {}
+        if path := os.environ.get('MTPL_RATING_COV_LIB'):
+            self.posterior_inverse = _posterior(path)
         if g.method == 'MMTPL':
             self.g = g
         else:
@@ -187,12 +212,14 @@ def direction(g, pair, ridge, residual):
     return da, db
 
 
-def models(f, p, beta, *, full_only=False):
+def models(f, p, beta, *, full_only=False, capture=None):
     """Evaluate both corrections at identical fitted factors."""
     g = f.g
     _, pair, cfg, bound, last = original(f, p)
     theta = parameters(g, *pair)
     setup = prepare_step(g, pair, f.fields)
+    if capture is not None:
+        capture['v10'] = setup[1]
     prior = proposal(g, pair, setup)
     terms, _ = features(f, theta, setup)
     cross = direction(g, pair, setup[0], terms@beta)
@@ -209,13 +236,36 @@ def models(f, p, beta, *, full_only=False):
                 full=record(*update(g, pair, joint, cfg, bound, last)))
 
 
+def _validation_index(f, counts):
+    """Locate validation designs within each student's unrated catalogue."""
+    if not os.environ.get('MTPL_WEBER_LIB'):
+        return None  # NumPy uses a batch-wide stopping rule.
+    x = catalogue(f.g, f.fields)[0][0].reshape(f.g.T, -1, f.g.d)
+    tasks = np.repeat(np.arange(f.g.T), counts)
+    matches = (x[tasks] == f.q[0][:, None, :]).all(axis=2)
+    if (matches.sum(axis=1) == 1).all():
+        return tasks, matches.argmax(axis=1)
+    return None
+
+
 def select(f, val, seed):
     method = f.g.method
     trace, best = [], {}
     beta = learn(f)
+    n = np.array(list(map(len, val)))
+    starts = np.r_[0, n.cumsum()[:-1]]
+    target, mu = np.concatenate(val), np.repeat(f.study.mu, n)
+    idx = _validation_index(f, n)
     for i, p in enumerate(candidates(method)):
-        for arm, (theta, info) in models(f, p, beta).items():
-            score = f.study.score(theta, f.q, val)['rmse']
+        cache = {}
+        for arm, (theta, info) in models(f, p, beta, capture=cache).items():
+            if idx is not None and info['fraction'] == 0:
+                pred = cache['v10'][idx]  # unmodified fit, including rejected updates
+            else:
+                pred = native_predict(theta, f.q)
+            # Match fast_models.metrics, skipping unused validation MAE and NMSE.
+            e = target-(pred+mu)
+            score = np.average(np.sqrt(np.add.reduceat(e*e, starts)/n), weights=n)
             check(np.isfinite(score), 'Nonfinite validation score')
             row = dict(method=method, seed=seed, arm=arm, trial=i, n_train=f.g.n,
                        validation=score, **profile(method, p), **info)

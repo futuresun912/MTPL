@@ -45,17 +45,22 @@ def replay_case(case, tests, trace):
                    ties=sum(d == 0 for d in deltas))
 
 
-def audit(folder, *, variants=False):
+def audit(folder, *, variants=False, compact=False):
+    check(not (variants and compact), 'Choose a single study')
     summary = []
-    for case in CASES:
+    for case in (CASES[2:] if compact else CASES):
         suffix, variant = ('_two', 'two_folds') if case in CASES[:2] else ('_sparse', 'sparse')
-        tests, trials = files(folder, case + (suffix if variants else ''))
-        if variants:
+        if compact:
+            suffix, variant = '_compact', 'compact'
+        tests, trials = files(folder, case + (suffix if variants or compact else ''))
+        if compact:
+            check(all(t.pop('accepted', None) in ('0', '1') for t in tests), 'Missing budget flag')
+        if variants or compact:
             for r in tests+trials:
                 check(r.pop('variant', None) == variant, 'Unexpected calibration or sparsity setting')
         for row in replay_case(case, tests, trials):
-            summary.append(dict(row, variant=variant) if variants else row)
-    dest = folder/('variants.csv' if variants else 'summary.csv')
+            summary.append(dict(row, variant=variant) if variants or compact else row)
+    dest = folder/('compact.csv' if compact else 'variants.csv' if variants else 'summary.csv')
     if dest.exists():
         check(read(dest) == [{k: str(v) for k, v in r.items()} for r in summary],
               'Tuning summary mismatch')
@@ -67,6 +72,8 @@ def audit(folder, *, variants=False):
 if __name__ == '__main__':
     ap = ArgumentParser(description=__doc__)
     ap.add_argument('folder', type=Path)
-    ap.add_argument('--variants', action='store_true', help='Two-fold ratings and sparse voice')
+    study = ap.add_mutually_exclusive_group()
+    study.add_argument('--compact', action='store_true', help='v14 compact Parkinsons')
+    study.add_argument('--variants', action='store_true', help='Two-fold ratings and sparse voice')
     args = ap.parse_args()
-    audit(args.folder, variants=args.variants)
+    audit(args.folder, variants=args.variants, compact=args.compact)

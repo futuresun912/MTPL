@@ -83,3 +83,8 @@ python bench/audit_tune12.py "$out" --variants
 
 In Python use `run(raw, 'MTPL', seed, folds=2)` or
 `run(raw, 'metric', seed, sparse=True)` from `tune12`.
+
+For the tighter Parkinsons budget, use [the compact comparison](voice14.md#optional-optuna-check).
+The flag `--compact` is separate from `--sparse`. In Python, pass
+`compact=True` to `run` for a voice case. The original dense,
+four-fold defaults are unchanged.

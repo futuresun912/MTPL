@@ -39,7 +39,7 @@ def rating_slopes(xs, ys, strength, noise_count, iterations=20):
     return _slopes(_prepare(xs, ys), strength, noise_count, iterations)
 
 
-def _slopes(prepared, strength, noise_count, iterations=20):
+def _slopes(prepared, strength, noise_count, iterations=20, *, inverse=np.linalg.inv):
     if (not np.isfinite([strength, noise_count]).all() or iterations < 1 or
             strength < 0 or noise_count < 0):
         raise ValueError('Invalid prior settings')
@@ -55,7 +55,7 @@ def _slopes(prepared, strength, noise_count, iterations=20):
     cov = eye*variance/d
     for step in range(iterations):
         precision = np.linalg.inv(cov+1e-8*eye)
-        c = np.linalg.inv(precision+gram/noise[:, None, None])
+        c = inverse(precision+gram/noise[:, None, None])
         w = np.einsum('tij,tj->ti', c, cross/noise[:, None]+precision@mean)
         mean = w.mean(0)
         cov = c.mean(0) + (w-mean).T@(w-mean)/t
@@ -91,7 +91,7 @@ class RatingStudy(ComputerStudy):
         if key not in self.cache:
             if not hasattr(self, '_stats'):
                 self._stats = _prepare(g.xs, self.y)
-            w = _slopes(self._stats, *key)
+            w = _slopes(self._stats, *key, inverse=getattr(self, 'posterior_inverse', np.linalg.inv))
             w[:, -1] -= self.mu
             self.cache[key] = w, g.y-dot(g.x, w[g.task])
         w, residual = self.cache[key]

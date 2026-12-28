@@ -70,8 +70,10 @@ def select(case, seed, fit_score, modes=MODES):
     return best, history
 
 
-def run(raw, case, seed, modes=MODES, *, reference=False, folds=4, sparse=False):
+def run(raw, case, seed, modes=MODES, *, reference=False, folds=4, sparse=False, compact=False):
     """Use two folds or sparse voice only when explicitly requested."""
+    if compact and (sparse or reference or case in rating.METHODS):
+        raise ValueError('Use compact only for the v14 voice study')
     ratings = case in rating.METHODS
     if (folds not in (2, 4) or (folds != 4 and (reference or not ratings)) or
             (sparse and (reference or ratings))):
@@ -96,20 +98,29 @@ def run(raw, case, seed, modes=MODES, *, reference=False, folds=4, sparse=False)
         study, val = mod.prepare(x[0], y[0], x[1])
         qv, cache = queries(study.g, val), {}
 
-        if sparse:
+        accepted = {}
+        if compact:
+            from voice14 import models as fn
+        elif sparse:
             from voice13 import models as fn
         else:
             fn = voice.voice11.models if reference else voice.models
 
         def fit(p):
-            return fn(study, p, cache, case, full_only=True)['full'][0]
+            theta, log = fn(study, p, cache, case, full_only=True)['full']
+            if compact:
+                accepted[p] = log['accepted']
+            return theta
 
     def score(p):
         theta = fit(p)
         return theta, study.score(theta, qv, y[1])['rmse']
 
     best, history = select(case, seed, score, modes)
-    if folds != 4 or sparse:
+    if compact:
+        for record in history:
+            record['variant'] = 'compact'
+    elif folds != 4 or sparse:
         for record in history:
             record['variant'] = 'sparse' if sparse else 'two_folds'
     refit = method == 'MTPL'
@@ -129,6 +140,8 @@ def run(raw, case, seed, modes=MODES, *, reference=False, folds=4, sparse=False)
             if p not in refits:
                 refits[p] = fit(p)
             theta = refits[p]
+        if compact:
+            row = dict(row, accepted=accepted[p])
         results.append(dict(**row, n_fit=study.g.n, n_test=sum(map(len, y[2])),
                             **study.score(theta, qt, y[2])))
     return results, history
@@ -142,20 +155,25 @@ if __name__ == '__main__':
     ap.add_argument('--mode', choices=(*MODES, 'both'), default='both')
     ap.add_argument('--folds', type=int, choices=(2, 4), default=4,
                     help='Inner folds for Computer only')
-    ap.add_argument('--sparse', action='store_true', help='Matched-budget Parkinsons model')
+    voice_mode = ap.add_mutually_exclusive_group()
+    voice_mode.add_argument('--compact', action='store_true', help='3N Parkinsons budget')
+    voice_mode.add_argument('--sparse', action='store_true', help='Matched-budget Parkinsons model')
     args = ap.parse_args()
-    if (args.sparse and args.case in rating.METHODS) or (args.folds == 2 and args.case not in rating.METHODS):
-        ap.error('Choose --sparse for voice or --folds 2 for ratings')
+    if ((args.sparse or args.compact) and args.case in rating.METHODS) or (
+            args.folds == 2 and args.case not in rating.METHODS):
+        ap.error('Choose --sparse or --compact for voice or --folds 2 for ratings')
     modes = MODES if args.mode == 'both' else (args.mode,)
     args.out.mkdir(parents=True, exist_ok=True)
-    prefix = args.case + ('_sparse' if args.sparse else '_two' if args.folds == 2 else '')
+    suffix = '_compact' if args.compact else '_sparse' if args.sparse else ''
+    prefix = args.case + ('_two' if args.folds == 2 else suffix)
     dest, log = [args.out/(prefix+s) for s in ('.csv', '_trials.csv')]
     if log.exists() or dest.exists():
         ap.error('Choose fresh paths')
     raw = load('Computer' if args.case in rating.METHODS else voice.NAME, args.cache)
     scores, trace = [], []
     for seed in SEEDS:
-        tests, trials = run(raw, args.case, seed, modes, folds=args.folds, sparse=args.sparse)
+        tests, trials = run(raw, args.case, seed, modes, folds=args.folds,
+                            sparse=args.sparse, compact=args.compact)
         scores.extend(tests)
         trace.extend(trials)
         save(log, trace)
