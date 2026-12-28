@@ -266,7 +266,8 @@ def parameters(g, a, f):
 
 
 def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=1.,
-        warm_steps=0,warm_fraction=.1,diagnostics=None,keep_distances=False):
+        warm_steps=0,warm_fraction=.1,diagnostics=None,keep_distances=False,
+        keep_factors=False,local_fraction=1.):
     """Return sample parameters and the accepted target-objective trajectory.
 
     Optional continuation moves precede the full-penalty solve. Retain the
@@ -274,13 +275,16 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
     The inner trajectory under changing penalties is never used for stopping
     the target solve. With keep_distances=True and a diagnostics dict,
     return the accepted final edge distances in diagnostics['edge_distances'].
+    keep_factors retains the accepted pair in diagnostics['pair'].
+    local_fraction damps the local coefficient proposal before the factor
+    update. The true objective still determines acceptance and stopping.
     """
     if (not isinstance(warm_steps,(int,np.integer)) or warm_steps<0
             or not 0 < warm_fraction <= 1):
         raise ValueError('Invalid warm-up schedule')
     if part not in ('full','global','local'):
         raise ValueError(part)
-    if not (0 < rate <= 1):
+    if not (0 < rate <= 1 and 0 < local_fraction <= 1):
         raise ValueError('Use a step fraction in (0, 1]')
     if initial_pair is None:
         a,f = start(g,p,initial_slopes)
@@ -309,13 +313,15 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
             q = replace(p, factor=p.factor*frac, fusion=p.fusion*frac, l1=p.l1*frac,
                         outer=1)
             initial = objective(g,a0,f0,q,dist=dd)
-            a0,f0,_,dd = _solve(g,q,a0,f0,freeze,initial,retry,rate)
+            a0,f0,_,dd = _solve(g,q,a0,f0,freeze,initial,retry,rate,local_fraction)
             candidate,_ = objective(g,a0,f0,p,dist=dd)
             if np.isfinite(candidate) and candidate < hist[-1]:
                 hist.append(candidate)
                 a,f,dist,best = a0,f0,dd,i+1
-    a,f,main,final_dist = _solve(g,p,a,f,freeze,(hist[-1],dist),retry,rate)
+    a,f,main,final_dist = _solve(g,p,a,f,freeze,(hist[-1],dist),retry,rate,local_fraction)
     if diagnostics is not None:
+        if keep_factors:
+            diagnostics['pair'] = a, f
         if keep_distances:
             diagnostics['edge_distances'] = final_dist
         diagnostics.update(warm_best_step=best, warm_objective=hist[-1],
@@ -325,7 +331,7 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
     return parameters(g,a,f), np.asarray(hist+main[1:])
 
 
-def _solve(g,p,a,f,freeze,initial,retry,rate):
+def _solve(g,p,a,f,freeze,initial,retry,rate,local_fraction):
     value,dist = initial
     hist = [value]
     for outer in range(p.outer):
@@ -345,6 +351,8 @@ def _solve(g,p,a,f,freeze,initial,retry,rate):
                 b = v-eta*(np.vstack([g.R.T@grad,grad])+L@v)
                 v = np.sign(b)*np.maximum(np.abs(b)-p.l1*eta,0)
                 v[freeze] = 0
+        if local_fraction < 1 and v is not f:
+            v[g.T:] = f[g.T:] + local_fraction*(v[g.T:]-f[g.T:])
         new = step_factors(g,a,v,p,rate)
         candidate, new_dist = objective(g,new,v,p)
         if not np.isfinite(candidate):
