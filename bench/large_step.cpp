@@ -51,7 +51,8 @@ extern "C" double large_objective(I t,I n,I d,I ne,
     return value;
 }
 
-extern "C" int large_step(I t,I n,I d,I ne,
+template<bool local_only>
+static int step(I t,I n,I d,I ne,
         const double *x,const double *y,const I *src,const I *dst,const double *w,
         double *A,double *G,double *B,double factor,double fusion,double l1,
         double smooth,I inner) {
@@ -115,7 +116,7 @@ extern "C" int large_step(I t,I n,I d,I ne,
             }
             for (I k=0;k<n*d;++k) b[k]=shrink(b[k]-steps[k]*grad[k],l1*steps[k]);
         }
-        for (I k=0;k<t*d;++k) {
+        if (!local_only) for (I k=0;k<t*d;++k) {
             const double eta=1./std::max(den[k]+2*deg[k/d],1e-12);
             G[k]=shrink(G[k]-eta*global[k],eta*l1);
         }
@@ -158,4 +159,19 @@ extern "C" int large_step(I t,I n,I d,I ne,
   } catch (...) {
     return 1;
   }
+}
+
+// Keep the original symbol and calling convention for existing callers.
+extern "C" int large_step(I t,I n,I d,I ne,
+        const double *x,const double *y,const I *src,const I *dst,const double *w,
+        double *A,double *G,double *B,double factor,double fusion,double l1,
+        double smooth,I inner) {
+    return step<false>(t,n,d,ne,x,y,src,dst,w,A,G,B,factor,fusion,l1,smooth,inner);
+}
+
+extern "C" int large_step_local(I t,I n,I d,I ne,
+        const double *x,const double *y,const I *src,const I *dst,const double *w,
+        double *A,double *G,double *B,double factor,double fusion,double l1,
+        double smooth,I inner) {
+    return step<true>(t,n,d,ne,x,y,src,dst,w,A,G,B,factor,fusion,l1,smooth,inner);
 }

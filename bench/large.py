@@ -118,8 +118,12 @@ def laplacian(i,j,w,b,reg,smooth):
     return sp.diags(deg)-a,deg
 
 
-def train(x,ys,edges,p,*,warmup=None):
-    """Optional warmup updates local factors in place using training data only."""
+def train(x,ys,edges,p,*,warmup=None,local_only=False):
+    """Warmup updates local factors in place using training data only.
+
+    The local ablation transfers the global factors to each local row before
+    freezing the global block at zero, preserving the full model's start.
+    """
     i,j,w = edges
     t,d = len(ys),x.shape[1]
     h,k = np.triu_indices(t,1)
@@ -135,10 +139,13 @@ def train(x,ys,edges,p,*,warmup=None):
 
     if warmup is not None:
         warmup(x,ys,edges,p,a,slopes,local)
+    if local_only:
+        local += global_b[:,None,:]
+        global_b.fill(0.)
     native = os.environ.get('MTPL_LARGE_LIB')
     if native:
         from large_native import optimize
-        return optimize(native,x,ys,edges,p,a,global_b,local)
+        return optimize(native,x,ys,edges,p,a,global_b,local,local_only=local_only)
 
     def obj(A,G,B):
         value = p.factor*np.linalg.norm(A,axis=0).sum()+p.l1*np.abs(G).sum()
@@ -166,9 +173,10 @@ def train(x,ys,edges,p,*,warmup=None):
                 update[m] += grad.sum(axis=0)
                 b = v[m]-step*(grad+graphs[m][0]@v[m])
                 v[m] = np.sign(b)*np.maximum(np.abs(b)-p.l1*step,0)
-            eta = 1/np.maximum(den+2*task_d[:,None],1e-12)
-            u -= eta*update
-            u = np.sign(u)*np.maximum(np.abs(u)-p.l1*eta,0)
+            if not local_only:
+                eta = 1/np.maximum(den+2*task_d[:,None],1e-12)
+                u -= eta*update
+                u = np.sign(u)*np.maximum(np.abs(u)-p.l1*eta,0)
         # Cache sufficient statistics for the task factor update.
         gram = np.empty((t,d,d))
         rhs = np.empty((t,d))

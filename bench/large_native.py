@@ -3,7 +3,7 @@ import ctypes as ct
 import numpy as np
 
 
-def optimize(path, x, ys, edges, p, a, shared, local):
+def optimize(path, x, ys, edges, p, a, shared, local, *, local_only=False):
     """Use a private copy for every proposal, retaining the last accepted model."""
     t, n, d = local.shape
     arr = np.ascontiguousarray
@@ -21,8 +21,11 @@ def optimize(path, x, ys, edges, p, a, shared, local):
     integer = np.ctypeslib.ndpointer(np.int64, flags='C_CONTIGUOUS')
     double = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
     signature = [ct.c_int64]*4 + [double, double, integer, integer] + [double]*4 + [ct.c_double]*3
-    lib.large_step.argtypes = signature + [ct.c_double, ct.c_int64]
-    lib.large_step.restype = ct.c_int
+    if local_only and not hasattr(lib,'large_step_local'):
+        raise RuntimeError('Rebuild large_step.cpp for the local-only ablation')
+    step_fn = lib.large_step_local if local_only else lib.large_step
+    step_fn.argtypes = signature + [ct.c_double, ct.c_int64]
+    step_fn.restype = ct.c_int
     lib.large_objective.argtypes = signature
     lib.large_objective.restype = ct.c_double
     prefix = (t,n,d,len(w),x,y,i,j,w)
@@ -31,7 +34,7 @@ def optimize(path, x, ys, edges, p, a, shared, local):
     hist = [lib.large_objective(*prefix,*current,*penalty)]
     for step in range(p.outer):
         trial = tuple(v.copy() for v in current)
-        if lib.large_step(*prefix,*trial,*penalty,p.smooth/(step+1),p.inner):
+        if step_fn(*prefix,*trial,*penalty,p.smooth/(step+1),p.inner):
             raise MemoryError('Allocation failed in MMTPL update')
         cost = lib.large_objective(*prefix,*trial,*penalty)
         if not np.isfinite(cost):

@@ -1,10 +1,12 @@
-"""Batched CPU implementation for repeated holdouts of MTPL and MMTPL (p=1).
+"""Batched CPU implementation for repeated holdouts of MTPL and MMTPL (p=1 or MMTPL p=1/2).
 
 Minimize SSE + regularizers in the original MATLAB argument order. Train on
 a sparse edge list. Use a diagonal majorizer in the coefficient block and
 a short gradient solve for the factors. Accept only exact objective descent.
 Arrays here use observations in rows; the MATLAB functions use columns.
 """
+import os
+from copy import copy
 from dataclasses import dataclass, replace
 import numpy as np
 import scipy.sparse as sp
@@ -44,6 +46,7 @@ class Graph:
         if method not in ('MTPL', 'MMTPL'):
             raise ValueError(method)
         self.method = method
+        self.p = 1.
         self.xs, self.ys = xs, ys
         self.x = np.vstack(xs)
         self.y = np.concatenate(ys)
@@ -76,11 +79,38 @@ class Graph:
         self.i, self.j, self.w = s.row, s.col, s.data
         # Fixed sparsity pattern. Every edge occurs once per direction.
         # The CSR values index the undirected weight vector, including edge 0.
+        self.stream = None
+        path = os.environ.get('MTPL_EDGE_LIB')
+        if path:
+            from edge_ops import Edges
+            self.stream = Edges(path, self.T+self.n, self.i, self.j)
+            return
         ids = np.arange(len(self.w),dtype=np.intp)
         self.links = sp.csr_matrix((np.tile(ids,2), (np.r_[self.i,self.j],
                                                     np.r_[self.j,self.i])),shape=a.shape)
 
+    def with_power(self, p):
+        """Reuse the graph and training data, changing only MMTPL's exponent.
+
+        w stores the sum of both directions of a symmetric graph. Apply
+        the power to each direction *before* combining in Eq. (12).
+        """
+        if self.method != 'MMTPL' or p not in (.5, 1.):
+            raise ValueError('Use MMTPL with exponent 1 or 1/2')
+        g = copy(self)
+        g.p = p
+        if p == .5:
+            g.half_weights = np.sqrt(2*self.w)
+        return g
+
+    def fusion_norm(self, dist):
+        if self.p == 1:
+            return self.w @ dist
+        return (self.half_weights @ np.sqrt(dist))**2
+
     def dist(self, coef):
+        if self.stream is not None:
+            return self.stream.dist(coef)
         result = np.empty(len(self.w))
         for pos in range(0, len(result), 32768):
             idx = slice(pos, pos+32768)
@@ -90,7 +120,15 @@ class Graph:
         return result
 
     def laplacian(self, dist, gamma, smooth):
-        u = gamma*self.w/np.hypot(dist, smooth)
+        delta = np.hypot(dist, smooth)
+        if self.p == 1:
+            u = gamma*self.w/delta
+        else:
+            # Retain the common factor for *all* global and local edges.
+            root = np.sqrt(delta)
+            u = gamma*(self.half_weights @ root)*self.half_weights/(delta*root)
+        if self.stream is not None:
+            return self.stream.laplacian(u)
         loc = self.links
         a = sp.csr_matrix((u[loc.data],loc.indices,loc.indptr),shape=loc.shape)
         degree = a.sum(axis=1).A1
@@ -177,7 +215,7 @@ def objective(g, a, f, p, *, dist=None):
     r = dot(z,combine(g,f))-g.y
     if dist is None:
         dist = g.dist(f)
-    return r@r+p.factor*factors(g,a)+p.l1*np.abs(f).sum()+p.fusion*(g.w@dist), dist
+    return r@r+p.factor*factors(g,a)+p.l1*np.abs(f).sum()+p.fusion*g.fusion_norm(dist), dist
 
 
 def step_factors(g, a, f, p, rate=1.):
@@ -219,13 +257,14 @@ def parameters(g, a, f):
 
 
 def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=1.,
-        warm_steps=0,warm_fraction=.1,diagnostics=None):
+        warm_steps=0,warm_fraction=.1,diagnostics=None,keep_distances=False):
     """Return sample parameters and the accepted target-objective trajectory.
 
     Optional continuation moves precede the full-penalty solve. Retain the
     earliest best warm iterate under the target penalties, including step 0.
     The inner trajectory under changing penalties is never used for stopping
-    the target solve. The default executes the original fit.
+    the target solve. With keep_distances=True and a diagnostics dict,
+    return the accepted final edge distances in diagnostics['edge_distances'].
     """
     if (not isinstance(warm_steps,(int,np.integer)) or warm_steps<0
             or not 0 < warm_fraction <= 1):
@@ -266,8 +305,10 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
             if np.isfinite(candidate) and candidate < hist[-1]:
                 hist.append(candidate)
                 a,f,dist,best = a0,f0,dd,i+1
-    a,f,main,_ = _solve(g,p,a,f,freeze,(hist[-1],dist),retry,rate)
+    a,f,main,final_dist = _solve(g,p,a,f,freeze,(hist[-1],dist),retry,rate)
     if diagnostics is not None:
+        if keep_distances:
+            diagnostics['edge_distances'] = final_dist
         diagnostics.update(warm_best_step=best, warm_objective=hist[-1],
                            target_steps=len(main)-1, factor_nnz=np.count_nonzero(a),
                            factor_size=a.size, local_nnz=np.count_nonzero(f[g.T:]),
