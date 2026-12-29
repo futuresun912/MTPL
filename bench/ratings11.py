@@ -78,9 +78,11 @@ def catalogue(g, cache):
     return cache['catalogue']
 
 
-def prepare_step(g, pair, cache):
+def prepare_step(g, pair, cache, *, theta=None):
     q, ridge = catalogue(g, cache)
-    pred = native_predict(parameters(g, *pair), q).reshape(g.T, -1)
+    if theta is None:
+        theta = parameters(g, *pair)
+    pred = native_predict(theta, q).reshape(g.T, -1)
     y = np.stack(g.ys)
     sd = y.std(axis=1)
     contrast = -((pred[:, :, None]-y[:, None, :])**2)/(sd*sd+.2)[:, None, None]
@@ -165,7 +167,7 @@ def select(f, val, seed):
     return best, trace
 
 
-def evaluate(study, theta, q, truth):
+def evaluate(study, theta, q, truth, *, return_prediction=False):
     """Retain primary metrics and separately pool all task-level MSEs and variances."""
     target = np.stack(truth)
     pred = native_predict(theta, q).reshape(target.shape)+study.mu[:, None]
@@ -175,8 +177,9 @@ def evaluate(study, theta, q, truth):
     valid = var > 1e-15
     check(valid.any() and (var[~valid] == 0).all(), 'Unexpected test variance')
     np.testing.assert_allclose(primary['nmse'], (mse[valid]/var[valid]).mean(), rtol=1e-12)
-    return dict(**primary, mse_all=mse.sum(), mse_omitted=mse[~valid].sum(),
-                variance=var.sum(), pooled=mse.sum()/var.sum())
+    scores = dict(**primary, mse_all=mse.sum(), mse_omitted=mse[~valid].sum(),
+                  variance=var.sum(), pooled=mse.sum()/var.sum())
+    return (scores, pred) if return_prediction else scores
 
 
 def run(raw, method, seed, *, predictions=None):

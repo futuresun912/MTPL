@@ -170,7 +170,7 @@ def inner(x, y, method, held, *, catalogue=None):
         contrast = -((pred[:, :, None]-target[:, None, :])**2)/(sd*sd+.2)[:, None, None]
         terms, _ = features(f, theta, (None, pred, target, sd, contrast), hidden)
         return terms, y[:, held]-f.study.mu[:, None]-pred
-    setup = prepare_step(g, pair, f.fields)
+    setup = prepare_step(g, pair, f.fields, theta=theta)
     terms, z = features(f, theta, setup)
     match = (z[:, :, None, :] == x[:, None, held, :]).all(-1)
     check((match.sum(axis=1) == 1).all(), 'Incomplete inner training catalogue')
@@ -214,26 +214,35 @@ def direction(g, pair, ridge, residual):
 
 def models(f, p, beta, *, full_only=False, capture=None):
     """Evaluate both corrections at identical fitted factors."""
+    return _models(f, p, beta, ('full',) if full_only else ARMS, capture)
+
+
+def _models(f, p, beta, arms, capture=None):
+    """During refit, only compute the corrections selected for this profile."""
     g = f.g
     _, pair, cfg, bound, last = original(f, p)
     theta = parameters(g, *pair)
-    setup = prepare_step(g, pair, f.fields)
-    if capture is not None:
-        capture['v10'] = setup[1]
-    prior = proposal(g, pair, setup)
-    terms, _ = features(f, theta, setup)
-    cross = direction(g, pair, setup[0], terms@beta)
-    blend = .75 if g.method == 'MTPL' else .875
-    joint = tuple(blend*a+.5*b for a, b in zip(prior, cross, strict=True))
 
     def record(t, loss, step):
         return t, dict(initial=bound, final=loss, fraction=step)
 
-    if full_only:
-        return {'full': record(*update(g, pair, joint, cfg, bound, last))}
-    return dict(v10=record(theta, last, 0.),
-                v11=record(*update(g, pair, prior, cfg, bound, last)),
-                full=record(*update(g, pair, joint, cfg, bound, last)))
+    out = {}
+    if 'v10' in arms:
+        out['v10'] = record(theta, last, 0.)
+    if 'v11' in arms or 'full' in arms:
+        setup = prepare_step(g, pair, f.fields, theta=theta)
+        if capture is not None:
+            capture['v10'] = setup[1]
+        prior = proposal(g, pair, setup)
+        if 'v11' in arms:
+            out['v11'] = record(*update(g, pair, prior, cfg, bound, last))
+        if 'full' in arms:
+            terms, _ = features(f, theta, setup)
+            cross = direction(g, pair, setup[0], terms@beta)
+            blend = .75 if g.method == 'MTPL' else .875
+            joint = tuple(blend*a+.5*b for a, b in zip(prior, cross, strict=True))
+            out['full'] = record(*update(g, pair, joint, cfg, bound, last))
+    return out
 
 
 def _validation_index(f, counts):
@@ -248,7 +257,7 @@ def _validation_index(f, counts):
     return None
 
 
-def select(f, val, seed):
+def select(f, val, seed, *, full_only=False):
     method = f.g.method
     trace, best = [], {}
     beta = learn(f)
@@ -258,7 +267,8 @@ def select(f, val, seed):
     idx = _validation_index(f, n)
     for i, p in enumerate(candidates(method)):
         cache = {}
-        for arm, (theta, info) in models(f, p, beta, capture=cache).items():
+        fits = models(f, p, beta, full_only=full_only, capture=cache)
+        for arm, (theta, info) in fits.items():
             if idx is not None and info['fraction'] == 0:
                 pred = cache['v10'][idx]  # unmodified fit, including rejected updates
             else:
@@ -275,10 +285,11 @@ def select(f, val, seed):
     return best, trace
 
 
-def run(raw, method, seed, *, predictions=None):
+def run(raw, method, seed, *, predictions=None, full_only=False):
+    """Set full_only to skip the two control arms, keeping the same full grid."""
     x, y = partition(*raw, 'Computer', method, seed)
     f = prepare(method, x[0], y[0], x[1])
-    best, trace = select(f, y[1], seed)
+    best, trace = select(f, y[1], seed, full_only=full_only)
     # Only MTPL refits on the union, including a fresh calibration.
     refit = method == 'MTPL'
     if refit:
@@ -290,17 +301,18 @@ def run(raw, method, seed, *, predictions=None):
     tests, states = [], {}
     for arm, (row, theta, p) in best.items():
         if refit and row['trial'] not in states:
-            states[row['trial']] = models(f, p, beta)
+            arms = [key for key, (r, _, _) in best.items() if r['trial'] == row['trial']]
+            states[row['trial']] = _models(f, p, beta, arms)
         if refit:
             theta, log = states[row['trial']][arm]
         else:
             log = row
+        scores, pred = evaluate(f.study, theta, q, y[2], return_prediction=True)
         if predictions is not None:
-            predictions[arm] = (native_predict(theta, q).reshape(f.g.T, -1)
-                                + f.study.mu[:, None])
+            predictions[arm] = pred
         fields = {'fit_'+k: log[k] for k in LOSS}
         tests.append(dict(**row, **fields, n_fit=f.g.n, n_test=sum(map(len, y[2])),
-                          **evaluate(f.study, theta, q, y[2])))
+                          **scores))
     return tests, trace
 
 

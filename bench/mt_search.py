@@ -10,7 +10,6 @@ from time import perf_counter
 from pathlib import Path
 import argparse
 import numpy as np
-import optuna
 from scipy.special import ndtri
 
 NAMES = ('Sales', 'School', 'Computer', 'Parkinsons')
@@ -180,6 +179,8 @@ def templates(name):
 
 def search(fold, validation, name, seed, extra):
     """Replay eight initializations before adaptive TPE. No test inputs."""
+    import optuna
+
     pool = templates(name)
     study = optuna.create_study(sampler=optuna.samplers.TPESampler(
         seed=seed, n_startup_trials=3))
@@ -202,6 +203,8 @@ def search(fold, validation, name, seed, extra):
 
 
 def experiment(raw, name, seed, extra=6, validation_only=False):
+    import optuna
+
     xs, ys = partition(*raw, name, 'MTPL', seed)
 
     def prepare(x, y, z):
@@ -253,6 +256,7 @@ def main():
     if (not seeds or args.extra < 0 or min(seeds) < 0 or max(seeds) >= 2**32
             or len(set(seeds)) != len(seeds)):
         ap.error('Expected distinct valid seeds and nonnegative extra trials')
+    import optuna
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     args.out.mkdir(parents=True, exist_ok=True)
     stem = args.name + ('_validation' if args.validation_only else '')

@@ -20,7 +20,6 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-import optuna
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 
@@ -122,6 +121,8 @@ def stability_check(raw, seed):
 
 def search(name, seed, extra, x, ys, edges, query, targets, means, stable=False):
     """No test arrays in scope. Keep only models selected at stage boundaries."""
+    import optuna
+
     sampler = optuna.samplers.TPESampler(seed=seed, n_startup_trials=4)
     study = optuna.create_study(direction='minimize', sampler=sampler)
     params = plans(name)
@@ -163,6 +164,8 @@ def search(name, seed, extra, x, ys, edges, query, targets, means, stable=False)
 
 
 def run(raw, name, seed, extra=4, stable=False):
+    import optuna
+
     xs, ys = partition(*raw, name, 'MMTPL', seed)
     designs = [v[0] for v in xs]
     tic = perf_counter()
@@ -247,7 +250,9 @@ def main():
                     help='RF1 only. Compare three fixed starts at identical penalties')
     ap.add_argument('--check', action='store_true')
     a = ap.parse_args()
-    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    if not a.stability_check or a.check:
+        import optuna
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
     if a.check:
         check()
         return

@@ -25,6 +25,16 @@ def split(x, y, name, seed, n):
         raise ValueError('Need at least 7 training and 400 held-out rows')
     order = np.random.default_rng(seed).permutation(len(x))
     test, valid, train = order[:200], order[200:400], order[400:400+n]
+    return prepare(x, y, name, train, valid, test)
+
+
+def prepare(x, y, name, train, valid, test):
+    """Apply the shared training-only transforms to preassigned row indices."""
+    indices = np.concatenate((train, valid, test))
+    if (not np.issubdtype(indices.dtype, np.integer) or indices.ndim != 1 or
+            len(train) < 7 or not len(valid) or not len(test) or len(x) != len(y) or
+            np.any((indices < 0) | (indices >= len(x))) or len(np.unique(indices)) != len(indices)):
+        raise ValueError('Need disjoint nonempty row sets and at least seven training rows')
     mu, sd = x[train].mean(0), x[train].std(0)
     sd[sd < 1e-10] = 1.
     groups = [[np.column_stack(((x[idx]-mu)/sd, np.ones(len(idx))))]*y.shape[1]

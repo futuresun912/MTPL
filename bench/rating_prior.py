@@ -58,6 +58,10 @@ def _slopes(prepared, strength, noise_count, iterations=20, *, inverse=np.linalg
         c = inverse(precision+gram/noise[:, None, None])
         w = np.einsum('tij,tj->ti', c, cross/noise[:, None]+precision@mean)
         mean = w.mean(0)
+        # Only the posterior means enter the returned slopes. The covariance,
+        # residual weights and noise below prepare the next iteration.
+        if step + 1 == iterations:
+            break
         cov = c.mean(0) + (w-mean).T@(w-mean)/t
         cov = .75*cov + .25*np.diag(cov.diagonal())
         residual = y - np.einsum('tni,ti->tn', x, w)
