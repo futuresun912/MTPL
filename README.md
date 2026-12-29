@@ -44,15 +44,24 @@ The Python studies extend the published algorithms. Use the [data guide](bench/D
 
 | Study | Methods | What to check |
 |---|---|---|
-| [Computer validation and covariance](bench/ratings14.md) | MTPL and MMTPL | Compare the four-fold workflow with v13 and test the optional batched LDLᵀ solver. |
-| [Tight loading budgets and day holdouts](bench/voice14.md) | MMTPL | Compare shared and local rows at the same storage limit. Check effective zeros, repeated recording days, near-zero test variance and Optuna. |
-| [Task-specific starts and short fits](bench/power14.md) | MMTPL | Compare both fusion exponents on RF1 and SARCOS. Check the raw start, short run and continuation before enabling extra steps. |
+| [Computer calibration and prediction reuse](bench/ratings15.md) | MTPL and MMTPL | Verify the same 14 candidates, validation decisions and predictions as v14. Use `full_only=True` to skip the two controls when appropriate. |
+| [Sparse corrections and day holdouts](bench/voice15.md) | MMTPL | Compare the joint model with dense and equally sparse local models. Keep row and grouped-day results separate and inspect low-variance subjects. |
+| [RF1 edge-normalized slopes](bench/river15.md) | MMTPL | Compare the initial predictor with the fitted model and v14 across training sizes. The ordered holdout and midpoint follow-up have separate summaries. |
+| [Matched graph powers](bench/half15.md) | MMTPL | Test a coefficient-preserving scaling step with both exponents. Compare the original objectives within each exponent and the validation-selected errors across exponents. |
 | [Warm grid and Optuna](bench/tune12.md) | MTPL and MMTPL | Replay validation decisions and compare equal outer search budgets. |
 
 The optional studies have different tradeoffs. A smaller training objective can accompany a higher test error. On Parkinsons, compare the compact joint model with both the equally compact local model and the unrestricted dense fit. The random row split can place recordings from one subject and day in multiple partitions. The grouped experiment keeps those days separate.
 
 <details>
 <summary>Earlier experiments and ablation guides</summary>
+
+Use commit `e4c716b9b599c12af6d2a2cacc1c228f9c6ad894` for the original v14 timing workflow.
+
+| Study | Methods | What to check |
+|---|---|---|
+| [Computer validation and covariance](bench/ratings14.md) | MTPL and MMTPL | Compare the four-fold workflow with v13 and test the optional batched LDLᵀ solver. |
+| [Tight loading budgets and day holdouts](bench/voice14.md) | MMTPL | Compare shared and local rows at the same storage limit. Check effective zeros, repeated recording days, near-zero test variance and Optuna. |
+| [Task-specific starts and short fits](bench/power14.md) | MMTPL | Compare both fusion exponents on RF1 and SARCOS. Check the raw start, short run and continuation before enabling extra steps. |
 
 The v13 studies cover [four-fold and two-fold timing](bench/ratings13.md), [sparse loading storage](bench/voice13.md) and [automatic exponent selection](bench/power13.md). To repeat the original v13 timing comparison with its exact code, use commit `8466894821cee04623f15f5b794bfd19599e9a86`.
 
