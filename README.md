@@ -42,6 +42,19 @@ These optional examples require GNU Octave, Python, NumPy, SciPy and Optuna. The
 
 The Python studies extend the published algorithms. Use the [data guide](bench/DATASETS.md) and [environment instructions](bench/SLOPES.md). The default Computer calibration uses four inner fits. The sparse Parkinsons model is optional.
 
+### Current experiments
+
+| Study | Methods | Result and scope |
+|---|---|---|
+| [Faster geometric median prediction](bench/speed16.md) | MTPL and MMTPL | The native SARCOS and RF1 workloads matched all 92,800 validation predictions byte for byte. Prediction sped up by 1.43–2.30×. The timed grids including fitting sped up by 1.01–1.20×. |
+| [RF1 interpolation and local controls](bench/joint16.md) | MMTPL | The lag-aware update reduced mean error at 300 and 500 training rows. The local model given the same update nearly matched the joint fit. Use `controls=False` for joint fitting alone. |
+| [RF1 file-order holdouts](bench/ordered16.md) | MMTPL | Fit increments over current readings, then optionally damp and calibrate them. Report the original and shifted windows separately from an exploratory follow-up. File order does not verify physical timestamps. |
+| [Synthetic group and feature recovery](bench/structure16.md) | MMTPL | After exact fusion and pruning, p = 0.5 improved mean group recovery across four conditions. The same runs favored p = 1 for mean test RMSE. |
+
+These experiments leave the two MATLAB entry points and defaults unchanged. The RF1 increment representation, calibration and synthetic polishing are optional extensions. Use commit `caeca9a0aeff929a1f93429c5f1ad2c70acb4e57` for the v15 timing baseline.
+
+### Additional comparisons
+
 | Study | Methods | What to check |
 |---|---|---|
 | [Computer calibration and prediction reuse](bench/ratings15.md) | MTPL and MMTPL | Verify the same 14 candidates, validation decisions and predictions as v14. Use `full_only=True` to skip the two controls when appropriate. |
