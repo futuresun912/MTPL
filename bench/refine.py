@@ -6,7 +6,7 @@ only covers the 2,000-row paired study. Run large.py for full-size results.
 from repeated import partition, SETS, load
 from fast_models import Graph, Params, fit, start, queries, metrics, parameters
 from fast_models import native_predict as predict
-from initializers import posterior, speech_metric, tangent_start
+from initializers import posterior, speech_metric, tangent_start, TangentDistances
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -51,7 +51,7 @@ def trials(name):
 
 class Fold:
     """Training-only graph and initializer cache. No query targets."""
-    def __init__(self,x,y,z,name,method,metric):
+    def __init__(self,x,y,z,name,method,metric,*,distance_bytes=32*1024**2):
         if name=='Isolet' and metric:
             m = speech_metric(x,y)
             def transform(a):
@@ -71,11 +71,12 @@ class Fold:
         self.query = queries(self.g,z)
         self.offset = np.repeat(self.means,list(map(len,z)))
         self.response,self.z,self.cache = y,z,{}
+        self._tangent = TangentDistances(distance_bytes)
 
     def initialize(self, trial):
         g = self.g
         if trial.init=='tangent':
-            return tangent_start(g,trial.param,trial.arg,trial.reg)
+            return tangent_start(g,trial.param,trial.arg,trial.reg,distances=self._tangent)
         if trial.init=='eb':
             if trial.arg not in self.cache:
                 w = posterior(g.xs,self.response,32,trial.arg)

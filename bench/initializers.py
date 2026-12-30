@@ -58,7 +58,39 @@ def speech_metric(xs, ys, strength=.2):
     return m/max(1e-8, np.std(x@m))
 
 
-def tangent_start(g, p, width, reg):
+class TangentDistances:
+    """Bounded squared-distance cache for one training fold, keyed by task."""
+
+    def __init__(self, limit):
+        if not isinstance(limit, (int, np.integer)) or limit < 0:
+            raise ValueError('Use a nonnegative distance cache size')
+        self._limit = int(limit)
+        self._entries = {}
+        self.size = 0
+
+    def kernel(self, task, z, gamma):
+        entry = self._entries.get(task)
+        if entry is not None:
+            old, dist = entry
+            if old.dtype == z.dtype and np.array_equal(old, z):
+                return _kernel(dist, gamma, True)
+            self.size -= old.nbytes + dist.nbytes
+            del self._entries[task]
+        dist = cdist(z, z, 'sqeuclidean')
+        size = z.nbytes + dist.nbytes
+        keep = self.size + size <= self._limit
+        if keep:
+            self._entries[task] = (z.copy(), dist)
+            self.size += size
+        return _kernel(dist, gamma, keep)
+
+
+def _kernel(dist, gamma, keep=False):
+    kernel = np.multiply(dist, -gamma, out=np.empty_like(dist) if keep else dist)
+    return np.exp(kernel, out=kernel)
+
+
+def tangent_start(g, p, width, reg, *, distances=None):
     """Project training residual slopes onto K-2 directions per MTPL task.
 
     Differentiate a ridge-regularized RBF fit *at training rows only*.
@@ -87,13 +119,16 @@ def tangent_start(g, p, width, reg):
         gamma = 1/(width*d)
         # Reuse one factorization when multiple torques share a design.
         if not t or x is not g.xs[t-1]:
-            kernel = cdist(z,z,'sqeuclidean')
-            np.multiply(kernel,-gamma,out=kernel)
-            np.exp(kernel,out=kernel)
-            system = kernel.copy(order='F')
+            kernel = (_kernel(cdist(z,z,'sqeuclidean'), gamma) if distances is None
+                      else distances.kernel(t, z, gamma))
+            # The RBF matrix is symmetric. A contiguous copy followed by
+            # a transpose view gives LAPACK Fortran storage without a shuffle.
+            system = kernel.copy().T
             system.ravel(order='F')[::len(z)+1] += reg
             chol = cho_factor(system,lower=True,overwrite_a=True)
-        alpha = cho_solve(chol,residual)
+            # Validate the factor only once per design, not per response.
+            np.asarray_chkfinite(chol[0])
+        alpha = cho_solve(chol, np.asarray_chkfinite(residual), check_finite=False)
         smooth = kernel@alpha
         slopes = 2*gamma*(kernel@(alpha[:,None]*z)-smooth[:,None]*z)
         idx = slice(g.T+g.start[t],g.T+g.start[t]+len(x))
