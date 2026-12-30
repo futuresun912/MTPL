@@ -9,7 +9,7 @@ from scipy.sparse import csr_matrix
 
 from audit_tuning import check, read
 from factor_scale import restrict
-from fast_models import dot, factors, fit, objective, parameters, queries
+from fast_models import dot, factors, fit, native_predict, objective, parameters, queries
 from half_pair import split
 from power8 import first_edges
 from power11 import KEYS, RATES, STRENGTHS, data, evaluate
@@ -27,6 +27,14 @@ def train(g, val, truth, means, *, controls=True):
     check(g.p == 1., 'Use MMTPL with p = 1')
     base, pair = initialize(g)
     query = queries(g, val)
+    # A constant gauge has no NMSE but still contributes to validation RMSE.
+    # Cache task boundaries and keep the reduction order of fast_models.metrics.
+    n = np.array(list(map(len, truth)))
+    check(len(n) == g.T and np.all(n > 0) and list(n) == list(map(len, val)),
+          'Expected nonempty aligned validation rows per gauge')
+    starts = np.r_[0, n.cumsum()[:-1]]
+    targets = np.concatenate(truth)
+    offsets = np.repeat(means, n)
     full_dist = g.dist(pair[1])
     norm = g.fusion_norm(full_dist)
     energy = g.y@g.y
@@ -66,7 +74,11 @@ def train(g, val, truth, means, *, controls=True):
                            rate=RATES['RF1'])
             check(h[0] == min(before, after), 'Inconsistent initial loss')
             candidates.append(theta)
-            scores.append(evaluate(theta, query, means, truth)['rmse'])
+            error = targets - (native_predict(theta, query) + offsets)
+            mse = np.add.reduceat(error*error, starts)/n
+            score = np.average(np.sqrt(mse), weights=n)
+            check(np.isfinite(score), 'Nonfinite validation RMSE')
+            scores.append(score)
             log.append(dict(arm=arm, strength=strength, norm=norm, energy=energy,
                             fusion=cfg.fusion, scale=scale, before=before, proposal=after,
                             accepted=int(accept), loss=sequence(h), validation=scores[-1]))
@@ -231,6 +243,15 @@ def check_small():
     log, direct = train(g, val, truth, means, controls=False)
     check(len(log) == 2 and list(direct) == ['joint'], 'Unexpected control fits')
     np.testing.assert_array_equal(direct['joint'], models['joint'])
+    q = queries(g, val)
+    check(min(r['validation'] for r in log) ==
+          evaluate(direct['joint'], q, means, truth)['rmse'], 'Validation RMSE drift')
+    for constant in (1, g.T):
+        flat = [np.full_like(t, 2.) if k < constant else t for k, t in enumerate(truth)]
+        trace, result = train(g, val, flat, means, controls=False)
+        pred = native_predict(result['joint'], q).reshape(g.T, -1) + means[:, None]
+        expected = np.sqrt(((pred - np.asarray(flat))**2).mean(axis=1)).mean()
+        np.testing.assert_allclose(min(r['validation'] for r in trace), expected, rtol=1e-13)
     trials, tests, _ = run(x, y, 24, seed)
     validate(trials, tests)
     altered = y.copy()

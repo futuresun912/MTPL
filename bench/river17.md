@@ -180,3 +180,47 @@ individual predictions from the aggregate logs. Replay additionally
 refits the first seed in each batch at each size and compares its CSV
 records exactly. The data-free check exercises direct inference,
 held-out response isolation, exact matches, fallback and corrupt logs.
+
+## Does the interpolation rule transfer to ordered windows?
+
+[ordered17.py](ordered17.py) reuses the 24 [v16 windows](ordered16.md).
+These are exploratory comparisons on previously inspected windows of
+the same file. They are neither independent samples nor a verified
+forecasting benchmark. Each window uses 500 training rows, 200
+validation rows and 160 or 200 test rows, with gaps of 120 rows.
+The aggregate below weights windows equally.
+
+Five validation gauge/window pairs had zero variance. The level model
+now calculates only the RMSE used to choose the fusion strength in
+[joint16.train](joint16.py). This keeps every validation gauge in the
+score and avoids rejecting a candidate because an unused NMSE would
+be undefined. The ordered benchmark reports RMSE and MAE for all
+gauges. Only its NMSE excludes the six constant test gauge/window pairs.
+The original random experiment still checks that all test NMSEs exist.
+
+| Predictor | RMSE | NMSE | MAE |
+|---|---:|---:|---:|
+| Current reading | 7.98468 | 2.59666 | 6.15666 |
+| v16 increment with range damping | 6.56729 | 2.54633 | 5.08354 |
+| v16 increment with validation calibration | 6.59896 | 2.30121 | 5.05823 |
+| v16 level predictor | 18.10447 | 200.24265 | 15.68243 |
+| v17 adaptive level predictor | 11.74476 | 51.65774 | 9.84159 |
+| v17 adaptive level predictor with guard | 11.73618 | 51.65402 | 9.83994 |
+
+The guarded rule improved RMSE over the original level predictor
+on all 24 windows, but lost to the range-damped increment predictor
+on every window. It beat persistence only four times. Use the v16
+increment path for this setting. The two methods have different
+feature transforms and training targets.
+
+~~~sh
+out=results/ordered17
+python bench/ordered17.py --run --out "$out"
+python bench/ordered17.py --audit --out "$out"
+python bench/ordered17.py --replay --out "$out"
+~~~
+
+The offline audit reconstructs all window scores, paired wins and
+means from the per-gauge errors. Guard counts are checked for valid
+ranges. Replay refits both models on all windows and compares each
+record, including guard counts. Use the same libraries as the fitting run.
