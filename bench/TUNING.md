@@ -95,3 +95,43 @@ The audit checks each detected study for the requested seed coverage, finite err
 Use `--extra 0` with `tune.py` to omit Optuna. Use `--ablations` for separate validation of full, global and local predictors and `--pr` for MTPL on PR splits. The PR version of `tune.py` limits RF1 and SARCOS to 2,000 rows per task. `--metric` adds a supervised Isolet metric and must be reported separately. Use different output directories when comparing budgets. CSV search times are cumulative within a split and can include cached fits. They exclude setup and held-out scoring. `schedule` time includes the preceding v2 search.
 
 For a separate fixed-parameter RF1 diagnostic, run `python bench/tune_large.py RF1 --stability-check --seed 80270`. It compares plain ridge, local slopes and stabilized slopes at the second reference configuration. Stabilization floors the local ridge scale at the median training-edge squared distance and clips the norm of each affine correction at its task's training 90th percentile. The intercept compensates so the predictions at the observation centers stay fixed. This check reports all three results and performs no selection. For an Optuna search that uses this guarded start instead of unrestricted slopes, use `python bench/tune_large.py RF1 --stable`. Monitor NMSE separately for responses with low variance. The fixed-parameter diagnostic and guarded search are different experiments.
+
+## Reusing validation winners in Python
+
+With the journal split in `tune.py`, the selected model uses exactly
+the training observations already fitted during search. Retain one
+winner per search source and ablation, using the first minimum on ties.
+Form test predictions only after all trials finish. The default 32 MiB
+limit covers the retained coefficient arrays per split, excluding graph,
+temporary arrays and the warm-start cache. If the conservative memory
+estimate exceeds the limit, retrain the selected configurations. Pass
+`--reuse-mib 0` to force that path. The conference split combines training
+and validation data before the final fit and always retrains.
+
+A row with `reused=1` reports prediction and scoring time in
+`fit_predict_s`. The original fit is included in the search time.
+For comparisons of compute, measure the whole experiment including search.
+The following runs use the generic Computer initializer. See
+[ratings19](ratings19.md) for the separate calibrated study.
+
+~~~sh
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
+for model in MTPL MMTPL
+do
+    python bench/tune.py "$model" Computer --seed 1920270 --repeats 10 --extra 6 --out results/tuning19
+done
+python bench/audit_tuning.py results/tuning19 --repeats 10
+~~~
+
+With the optional native kernels, each search scored eight fixed trials
+and six Optuna proposals. The Computer test RMSE averaged 1.61738 for the
+initial MTPL grid, 1.61844 with warm candidates and 1.61712 including TPE.
+MMTPL averaged 1.56054, 1.55822 and 1.54971 respectively. These stages
+have different search budgets. The comparison does not establish that
+TPE outperforms another sampler at equal budget.
+
+For MMTPL, rerunning the same ten searches with reuse disabled gave the
+same per-trial scores, choices, losses and test metrics. Reuse cut 17
+calls to the solver to 14 on each split. Whole-experiment median process
+CPU time was 1.053 s without reuse and 0.930 s with reuse. The two orders
+alternated by seed on a shared Linux machine. Timing varies with load.

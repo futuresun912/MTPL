@@ -69,19 +69,25 @@ class CachedFold(Fold):
         self.starts.move_to_end(key)
         return self.starts[key]
 
-    def score(self,cfg,part,target):
+    def score(self,cfg,part,target,*,checkpoint=None,capture=None):
         start_time = perf_counter()
-        t = cfg.trial
-        info = {}
-        theta,h = fit(self.g,t.param,part,initial_pair=self.pair(t),rate=t.rate,
-                      warm_steps=cfg.warm,warm_fraction=cfg.fraction,diagnostics=info)
-        if np.any(np.diff(h)>0) or not np.isfinite(h).all():
-            raise ArithmeticError('Target objective did not descend')
+        if checkpoint is None:
+            t = cfg.trial
+            info = {}
+            theta,h = fit(self.g,t.param,part,initial_pair=self.pair(t),rate=t.rate,
+                          warm_steps=cfg.warm,warm_fraction=cfg.fraction,diagnostics=info)
+            if np.any(np.diff(h)>0) or not np.isfinite(h).all():
+                raise ArithmeticError('Target objective did not descend')
+            info.update(initial=h[0], final=h[-1])
+        else:
+            theta,info = checkpoint
         pred = native_predict(theta,self.query)+self.offset
         out = metrics(target,pred)
         if not np.isfinite(out['rmse']):
             raise ArithmeticError('Nonfinite validation or test error')
-        return dict(**out, **info, initial=h[0], final=h[-1], fit_predict_s=perf_counter()-start_time)
+        if capture is not None:
+            capture(out['rmse'],theta,info)
+        return dict(**out, **info, fit_predict_s=perf_counter()-start_time)
 
 
 def propose(trial,pool):
@@ -102,7 +108,7 @@ def describe(cfg):
                 warm=cfg.warm,fraction=cfg.fraction)
 
 
-def select(fold,validation,name,part,seed,extra):
+def select(fold,validation,name,part,seed,extra,*,retained=None):
     """Return stage winners and the search trace. No test arguments."""
     if extra<0:
         raise ValueError('extra must be nonnegative')
@@ -113,7 +119,13 @@ def select(fold,validation,name,part,seed,extra):
     tic = perf_counter()
 
     def evaluate(c,stage):
-        values = fold.score(c,part,validation)
+        def capture(score,theta,info):
+            # All winner sets are unions of whole sources. Keep at most
+            # one model per source, breaking exact ties in trial order.
+            key = part,stage
+            if key not in retained or score < retained[key][0]:
+                retained[key] = score,len(trace),(theta,info)
+        values = fold.score(c,part,validation,capture=capture if retained is not None else None)
         configs.append(c)
         trace.append(dict(index=len(trace),source=stage,validation=values['rmse'],
                           **describe(c),elapsed_s=perf_counter()-tic,**values))
@@ -159,9 +171,11 @@ def select(fold,validation,name,part,seed,extra):
 
 
 def experiment(raw,method,name,protocol,seed,extra,parts=('full',),metric=False,
-               validation_only=False):
+               validation_only=False,*,reuse_bytes=32*1024**2):
     if name not in SETS[protocol] or (metric and name!='Isolet'):
         raise ValueError('Incompatible data or metric')
+    if not isinstance(reuse_bytes,(int,np.integer)) or reuse_bytes<0:
+        raise ValueError('Expected a nonnegative checkpoint budget')
     cap = 2000 if protocol=='MMTPL' and name in ('SARCOS','RF1') else None
     tic = perf_counter()
     x,y = partition(*raw,name,protocol,seed,cap,scaled_pca=False)
@@ -169,9 +183,16 @@ def experiment(raw,method,name,protocol,seed,extra,parts=('full',),metric=False,
     setup = perf_counter()-tic
     info = dict(method=method,dataset=name,protocol=protocol,seed=seed,cap=cap or 0,
                 metric=int(metric),n_train=dev.g.n,n_val=sum(map(len,y[1])))
-    chosen,logs = {},[]
+    # The journal protocol keeps the original training fold. The conference
+    # protocol refits on more observations and cannot use these checkpoints.
+    parts = tuple(parts)
+    estimate = (3+int(extra>0))*len(parts)*dev.g.n*dev.g.d*8
+    reuse = protocol=='MMTPL' and not validation_only and estimate<=reuse_bytes
+    retained = {} if reuse else None
+    chosen,logs,sources = {},[],{}
     for part in parts:
-        chosen[part],trace = select(dev,y[1],name,part,seed,extra)
+        chosen[part],trace = select(dev,y[1],name,part,seed,extra,retained=retained)
+        sources[part] = [r['source'] for r in trace]
         logs.extend(dict(**info,part=part,**r) for r in trace)
     if validation_only:
         return [],logs
@@ -189,10 +210,16 @@ def experiment(raw,method,name,protocol,seed,extra,parts=('full',),metric=False,
         evaluated = {}
         for stage,(config,i,val,cost) in stages.items():
             if config not in evaluated:
-                evaluated[config] = final.score(config,part,y[2])
+                checkpoint = None
+                if reuse:
+                    best,idx,checkpoint = retained[part,sources[part][i]]
+                    if idx!=i or val!=best:
+                        raise AssertionError('Unexpected validation checkpoint')
+                evaluated[config] = final.score(config,part,y[2],checkpoint=checkpoint)
             rows.append(dict(**info,n_refit=final.g.n,n_test=sum(map(len,y[2])),part=part,
                              stage=stage,index=i,validation=val,setup_s=setup,search_s=cost,
-                             refit_setup_s=setup_test,**describe(config),**evaluated[config]))
+                             refit_setup_s=setup_test,reused=int(reuse),
+                             **describe(config),**evaluated[config]))
     return rows,logs
 
 
@@ -220,10 +247,12 @@ def main():
     p.add_argument('--metric',action='store_true',help='Supervised Isolet metric')
     p.add_argument('--ablations',action='store_true')
     p.add_argument('--validation-only',action='store_true')
+    p.add_argument('--reuse-mib',type=int,default=32,
+                   help='MiB for journal-protocol winner coefficients per split, 0 disables')
     p.add_argument('--overwrite',action='store_true',help='Replace existing study logs')
     a = p.parse_args()
     protocol = 'MMTPL' if a.pr else a.method
-    if (a.repeats<1 or a.extra<0 or a.dataset not in SETS[protocol] or
+    if (a.repeats<1 or a.extra<0 or a.reuse_mib<0 or a.dataset not in SETS[protocol] or
             (a.metric and a.dataset!='Isolet') or not 0<=a.seed<2**32-a.repeats+1):
         p.error('Invalid settings, see --help')
     name = 'SARCOS_full' if protocol=='MMTPL' and a.dataset=='SARCOS' else a.dataset
@@ -241,7 +270,7 @@ def main():
     rows,logs = [],[]
     for seed in range(a.seed,a.seed+a.repeats):
         result,trace = experiment(raw,a.method,a.dataset,protocol,seed,a.extra,
-                                  parts,a.metric,a.validation_only)
+                                  parts,a.metric,a.validation_only,reuse_bytes=a.reuse_mib*1024**2)
         rows.extend(result)
         logs.extend(trace)
         save(a.out/(stem+'_trials.csv'),logs)

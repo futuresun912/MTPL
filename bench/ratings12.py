@@ -74,14 +74,18 @@ class _RatingData:
                        x.transpose(0, 2, 1)@x)
 
 
-def prepare(method, x, y, query, *, catalogue=None):
+def prepare(method, x, y, query, *, catalogue=None, task_edges=True):
     """Build only the requested graph and cache training-only design statistics."""
     target = np.stack(y)
     mu = target.mean(1)
     g = Graph(x, [v-m for v, m in zip(y, mu, strict=True)], method)
+    if not task_edges:
+        # Preserve the sorted edge layout required by the native kernels.
+        # This study uses p=1, so zero weight removes the term everywhere.
+        g.w[g.i < g.T] = 0.
     fields = {} if catalogue is None else {'designs': catalogue}
     study = _RatingData(g, target, mu, fields)
-    return SimpleNamespace(g=g, study=study, fields=fields,
+    return SimpleNamespace(g=g, study=study, fields=fields, task_edges=task_edges,
                            q=None if query is None else queries(g, query))
 
 
@@ -131,7 +135,7 @@ def features(f, theta, setup, q=None):
     return np.stack(np.broadcast_arrays(*terms), axis=-1), q
 
 
-def inner(x, y, method, held, *, catalogue=None, probe=None):
+def inner(x, y, method, held, *, catalogue=None, probe=None, task_edges=True):
     """Mask the same positions of each student's permuted training block."""
     keep = np.ones(x.shape[1], bool)
     keep[held] = False
@@ -144,7 +148,8 @@ def inner(x, y, method, held, *, catalogue=None, probe=None):
         count = np.bincount(used, minlength=len(z))
         check(count.min() > 0, 'Incomplete inner training catalogue')
         subset = z, used, count, weights
-    f = prepare(method, list(x[:, keep]), list(y[:, keep]), None, catalogue=subset)
+    f = prepare(method, list(x[:, keep]), list(y[:, keep]), None, catalogue=subset,
+                task_edges=task_edges)
     # A single fixed profile for all inner fits, independent of validation.
     _, pair, cfg, _, _ = original(f, candidates(method)[1])
     if probe is not None:
@@ -152,8 +157,7 @@ def inner(x, y, method, held, *, catalogue=None, probe=None):
     g = f.g
     theta = parameters(g, *pair)
     if os.environ.get('MTPL_WEBER_LIB'):
-        # The native solver stops per query. Evaluate just the masked designs.
-        # The NumPy solver tests a global maximum and retains the full catalogue.
+        # The native solver can evaluate just the masked designs.
         z, ids, _, _ = f.fields['designs']
         unseen = np.ones((g.T, len(z)), bool)
         unseen[g.task, ids] = False
@@ -186,7 +190,8 @@ def learn(f, *, folds=4, return_rows=False, probe=None):
         raise ValueError('Choose two or four calibration folds')
     x, y = f.g.x.reshape(f.g.T, -1, f.g.d), np.stack(f.study.y)
     catalogue = designs(f.g, f.fields)
-    rows = [inner(x, y, f.g.method, held, catalogue=catalogue, probe=probe)
+    rows = [inner(x, y, f.g.method, held, catalogue=catalogue, probe=probe,
+                  task_edges=getattr(f, 'task_edges', True))
             for held in np.array_split(np.arange(x.shape[1]), folds)]
     terms, residual = (np.concatenate(block, axis=1) for block in zip(*rows, strict=True))
     beta = calibrate(terms, residual)
@@ -259,7 +264,7 @@ def _models(f, p, beta, arms, capture=None, state=None):
 def _validation_index(f, counts):
     """Locate validation designs within each student's unrated catalogue."""
     if not os.environ.get('MTPL_WEBER_LIB'):
-        return None  # NumPy uses a batch-wide stopping rule.
+        return None  # Keep the original NumPy catalogue path for replay.
     x = catalogue(f.g, f.fields)[0][0].reshape(f.g.T, -1, f.g.d)
     tasks = np.repeat(np.arange(f.g.T), counts)
     matches = (x[tasks] == f.q[0][:, None, :]).all(axis=2)

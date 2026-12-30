@@ -46,6 +46,21 @@ def main():
         def run():
             return experiment(raw,method,'Computer',method,seed,2,('full','global','local'))
         rows,search = run()
+        if method == 'MMTPL':
+            from unittest.mock import patch
+            import tune
+            with patch.object(tune,'fit',wraps=fit) as fits:
+                cached,_ = run()
+                assert fits.call_count == len(search)
+            off,_ = experiment(raw,method,'Computer',method,seed,2,
+                               ('full','global','local'),reuse_bytes=0)
+            for a,b in zip(cached,off,strict=True):
+                assert a['reused']==1 and b['reused']==0
+                for key in a:
+                    if key!='reused' and not key.endswith('_s'):
+                        assert a[key]==b[key], key
+        else:
+            assert not any(v['reused'] for v in rows)
         index = np.random.default_rng(seed)
         cutoff = round((.6+.2 if method=='MTPL' else .7+.2)*len(x))
         for response in raw[1]:

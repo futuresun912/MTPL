@@ -22,6 +22,10 @@ def norm(a):
     return np.sqrt(dot(a, a))
 
 
+def _finite(a):
+    return a.dtype.kind in 'fiu' and np.isfinite(a).all()
+
+
 def neighbors(x, query, k=5, self_query=False):
     """Return all tied neighbors in batches, excluding only the same row."""
     ii, jj, dd = [], [], []
@@ -76,15 +80,27 @@ def _grouped(xs, qs, self_query=False):
 
 
 class Graph:
-    """Leading T coefficient rows are global, followed by the local rows."""
+    """Leading T coefficient rows are global, followed by the local rows.
+
+    Supply a design and one response vector per task, with at least two
+    observations for the leave-self-out graph. Keep inputs fixed after
+    construction. Repeated references to the same design share neighbors.
+    """
     def __init__(self, xs, ys, method):
         if method not in ('MTPL', 'MMTPL'):
             raise ValueError(method)
+        xs, ys = list(map(np.asarray, xs)), list(map(np.asarray, ys))
+        if (not xs or len(xs) != len(ys)
+                or any(x.ndim != 2 or len(x) < 2 or y.shape != (len(x),)
+                       for x, y in zip(xs, ys))):
+            raise ValueError('Expected one 2D design and matching response vector per task')
         self.method = method
         self.p = 1.
         self.xs, self.ys = xs, ys
         self.x = np.vstack(xs)
         self.y = np.concatenate(ys)
+        if not self.x.shape[1] or not _finite(self.x) or not _finite(self.y):
+            raise ValueError('Expected finite real observations and at least one feature')
         self.n, self.d = self.x.shape
         self.T = len(xs)
         ns = np.array(list(map(len, xs)))
@@ -117,6 +133,8 @@ class Graph:
             weights.append(2*np.ones(len(i)))
         a = sp.csr_matrix((np.concatenate(weights), (np.concatenate(rows),
                           np.concatenate(cols))), shape=(self.T+self.n,)*2)
+        if not _finite(a.data) or np.any(a.data <= 0):
+            raise ValueError('Invalid graph weights. Rescale the training design')
         s = sp.triu(a+a.T, 1, format='coo')
         self.i, self.j, self.w = s.row, s.col, s.data
         # Fixed sparsity pattern. Every edge occurs once per direction.
@@ -218,9 +236,23 @@ class Params:
     inner: int = 4
     smooth: float = .1
 
+    def __post_init__(self):
+        if (not all(isinstance(v, (int, np.integer)) for v in (self.rank, self.outer, self.inner))
+                or self.rank < 1 or min(self.outer, self.inner) < 0):
+            raise ValueError('Expected positive rank and nonnegative integer iteration counts')
+        values = np.asarray([self.ridge, self.share, self.local, self.factor,
+                             self.fusion, self.l1, self.smooth])
+        if (values.ndim != 1 or not _finite(values) or self.smooth <= 0
+                or min(self.ridge, self.factor, self.fusion, self.l1) < 0):
+            raise ValueError('Expected finite settings, positive smoothing and nonnegative penalties')
+
 
 def start(g, p, initial_slopes=None):
-    """Training-only shrinkage initialization with an optional local residual."""
+    """Training-only shrinkage initialization with an optional local residual.
+
+    At MTPL rank one the single direction carries the task slope. Project
+    local intercept corrections onto that direction in coefficient space.
+    """
     x, y, d = g.x, g.y, g.d
     if initial_slopes is None:
         reg = np.eye(d)
@@ -229,9 +261,10 @@ def start(g, p, initial_slopes=None):
         w = np.stack([base + np.linalg.solve(a.T@a + p.ridge*reg, a.T@(b-a@base))
                       for a,b in zip(g.xs, g.ys)])
     else:
-        w = np.asarray(initial_slopes, dtype=float)
-        if w.shape != (g.T,d) or not np.isfinite(w).all():
+        w = np.asarray(initial_slopes)
+        if w.shape != (g.T,d) or not _finite(w):
             raise ValueError("Bad initial slopes")
+        w = w.astype(float, copy=False)
     res = y-dot(x, w[g.task])
     # Local linear corrections are represented along the bias direction.
     # Neighbor interpolation at inference operates on learned full weights.
@@ -241,6 +274,15 @@ def start(g, p, initial_slopes=None):
         f = np.zeros((g.n+g.T, d))
         f[:g.T] = w/a
         f[g.T:, -1] = p.local*res/a[g.task,-1]
+    elif p.rank == 1:
+        scale = np.sqrt(np.hypot.reduce(w, axis=1))
+        active = scale > 0
+        a = np.zeros_like(w, dtype=float)
+        a[active] = w[active]/scale[active, None]
+        a[~active, -1] = 1.
+        projection = a[:, -1]/dot(a, a)
+        f = np.r_[scale, p.local*res*projection[g.task]]
+        return a[:, :, None], f[:, None]
     else:
         k = p.rank
         a = np.zeros((g.T,d,k))
@@ -250,12 +292,19 @@ def start(g, p, initial_slopes=None):
         a[:,-1,-1] = max(1., np.std(res)**.5)
         f = np.zeros((g.n+g.T,k))
         f[:g.T,:r] = (w@u[:,:r])/np.sqrt(s[:r]+1e-8)
-        if r:
-            missing = w-f[:g.T,:r]@a[0,:,:r].T
-            idx = np.argmax(np.abs(f[:g.T,:r]),axis=1)
-            v = f[np.arange(g.T),idx]
-            ok = abs(v)>1e-10
-            a[np.where(ok)[0],:,idx[ok]] += missing[ok]/v[ok,None]
+        missing = w-f[:g.T,:r]@a[0,:,:r].T
+        idx = np.argmax(np.abs(f[:g.T,:r]),axis=1)
+        v = f[np.arange(g.T),idx]
+        ok = abs(v)>1e-10
+        a[np.where(ok)[0],:,idx[ok]] += missing[ok]/v[ok,None]
+        # A task can be orthogonal to the entire retained subspace.
+        # Use its own leading direction instead of dividing by zero.
+        for t in np.flatnonzero(~ok):
+            if np.any(w[t]):
+                scale = np.sqrt(np.hypot.reduce(w[t]))
+                a[t,:,0] = w[t]/scale
+                f[t,:r] = 0.
+                f[t,0] = scale
         f[g.T:,-1] = p.local*res/a[g.task,-1,-1]
     return a, f
 
@@ -361,11 +410,12 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
     else:
         if initial_slopes is not None:
             raise ValueError('Supply just one initialization')
-        a,f = (np.array(block,dtype=float,copy=True) for block in initial_pair)
+        a,f = map(np.asarray, initial_pair)
         expected = (g.T,g.d) if g.method == 'MMTPL' else (g.T,g.d,p.rank)
         if (a.shape != expected or f.shape != (g.n+g.T,expected[-1])
-                or not np.isfinite(a).all() or not np.isfinite(f).all()):
+                or not _finite(a) or not _finite(f)):
             raise ValueError('Bad initial factor pair')
+        a, f = a.astype(float), f.astype(float)
     freeze = slice(0,0)
     if part == 'global':
         freeze = slice(g.T,None)
@@ -375,6 +425,8 @@ def fit(g,p,part='full',retry=True,initial_slopes=None,*,initial_pair=None,rate=
     f[freeze] = 0
     g = g._restricted(part)
     value, dist = objective(g,a,f,p)
+    if not np.isfinite(value):
+        raise FloatingPointError('Non-finite initial objective')
     hist = [value]
     best = 0
     if warm_steps:
@@ -445,9 +497,19 @@ def _solve(g,p,a,f,freeze,initial,retry,rate,local_fraction):
 
 
 def queries(g, test):
+    """Build neighbor data from one query design per training task."""
+    test = list(map(np.asarray, test))
+    # Neighbor lookup may use projected features in g.xs, independently
+    # of the coefficient width used for prediction.
+    if len(test) != len(g.xs) or any(z.ndim != 2 or not len(z) or z.shape[1] != x.shape[1]
+                                    for x, z in zip(g.xs, test)):
+        raise ValueError('Expected one nonempty query design of matching width per task')
+    xq = np.vstack(test)
+    if not _finite(xq):
+        raise ValueError('Query designs must contain finite real values')
     grouped = _grouped(g.xs, test)
     if grouped is not None:
-        return (np.vstack(test), *grouped)
+        return (xq, *grouped)
     out = []
     for t, (x, q) in enumerate(zip(g.xs,test)):
         if t==0 or x is not g.xs[t-1] or q is not test[t-1]:
@@ -455,35 +517,64 @@ def queries(g, test):
         out.append((i,j+g.start[t],np.exp(-.01*dist)))
     i,j,w = [np.concatenate(v) for v in zip(*[
         (r+s,c,w) for (r,c,w),s in zip(out,np.cumsum([0]+list(map(len,test))[:-1]))])]
-    return np.vstack(test),i,j,w
+    return xq,i,j,w
+
+
+def _prediction_inputs(theta, q):
+    """Validate grouped query edges before indexing or dispatching to C++."""
+    theta = np.asarray(theta)
+    x, i, j, w = map(np.asarray, q)
+    if (theta.ndim != 2 or x.ndim != 2 or not theta.size or not x.size
+            or theta.shape[1] != x.shape[1] or not _finite(theta) or not _finite(x)):
+        raise ValueError('Expected finite real coefficients and queries of matching width')
+    if (i.ndim != 1 or i.size == 0 or i.shape != j.shape or i.shape != w.shape
+            or i.dtype.kind not in 'iu' or j.dtype.kind not in 'iu'
+            or j.min() < 0 or j.max() >= len(theta) or not _finite(w) or np.any(w <= 0)):
+        raise ValueError('Invalid neighbors')
+    # Validate group order and coverage while building both solvers' offsets.
+    boundary = np.flatnonzero(i[1:] != i[:-1])+1
+    if len(boundary)+1 != len(x) or i[0] != 0 or not np.array_equal(i[boundary], np.arange(1, len(x))):
+        raise ValueError('Missing or unordered query')
+    ptr = np.empty(len(x)+1, dtype=np.int64)
+    ptr[0], ptr[1:-1], ptr[-1] = 0, boundary, len(i)
+    return theta, x, i, j, w.astype(float, copy=False), ptr
 
 
 def predict(theta, q):
-    """Batched modified Weiszfeld update, including coincident vertices."""
-    x,i,j,w = q
+    """Batched modified Weiszfeld update, stopping each query independently."""
+    theta, x, i, j, w, ptr = _prediction_inputs(theta, q)
     obs = theta[j]
-    first = np.r_[0, np.flatnonzero(np.diff(i))+1]
     def total(a):
-        return np.add.reduceat(a,first,axis=0)
+        return np.add.reduceat(a,ptr[:-1],axis=0)
     z = total(obs*w[:,None])/total(w)[:,None]
+    done = np.zeros(len(x), dtype=bool)
     for _ in range(60):
         delta = obs-z[i]
         d = norm(delta)
         weights = np.divide(w,d,out=np.zeros_like(w),where=d>1e-12)
         force = total(weights[:,None]*delta)
-        fraction = np.maximum(0,1-total(w*(d<=1e-12))/np.maximum(norm(force),1e-20))
-        shift = force*(fraction/np.maximum(total(weights),1e-20))[:,None]
-        z += shift
-        if norm(shift).max()<1e-6:
+        pull, hit, denom = norm(force), total(w*(d<=1e-12)), total(weights)
+        done |= (pull <= hit) | (denom == 0)
+        step = np.zeros_like(pull)
+        live = ~done
+        step[live] = (1-hit[live]/pull[live])/denom[live]
+        z += force*step[:, None]
+        done |= pull*step < 1e-10
+        if done.all():
             break
     return dot(x,z)
 
 
 def metrics(y, pred):
+    pred = np.asarray(pred)
     n = np.array(list(map(len,y)))
+    if not n.size or np.any(n == 0):
+        raise ValueError('Expected a nonempty response vector per task')
     starts = np.r_[0,n.cumsum()[:-1]]
     target = np.concatenate(y)
-    e = target-pred
+    if target.ndim != 1 or pred.shape != target.shape or not _finite(target) or not _finite(pred):
+        raise ValueError('Expected finite, aligned target and prediction vectors')
+    e = np.subtract(target, pred, dtype=np.result_type(target, pred, float))
     mse = np.add.reduceat(e*e,starts)/n
     # Batch the many short rating tasks, keeping NumPy's two-pass variance.
     # Preserve each original dtype for heterogeneous input.
@@ -493,7 +584,7 @@ def metrics(y, pred):
                     and v.flags.c_contiguous for v in y)):
         var = target.reshape(len(n), -1).var(axis=1, ddof=1)
     else:
-        var = np.array([v.var(ddof=1) if len(v)>1 else 0 for v in y])
+        var = np.array([np.var(v, ddof=1) if len(v)>1 else 0 for v in y])
     ok = var>1e-15
     return dict(rmse=np.average(np.sqrt(mse),weights=n),mae=np.abs(e).mean(),
                 nmse=np.average(mse[ok]/var[ok],weights=n[ok]) if ok.any() else np.nan,
@@ -515,14 +606,7 @@ def native_predict(theta, q):
     """Optional shared library, enabled explicitly via MTPL_WEBER_LIB."""
     if not os.environ.get('MTPL_WEBER_LIB'):
         return predict(theta,q)
-    x,i,j,w = q
-    if (len(i)!=len(j) or len(j)!=len(w) or len(theta)==0 or len(x)==0 or
-            theta.shape[1]!=x.shape[1] or i.min()!=0 or i.max()!=len(x)-1 or
-            np.any(np.diff(i)<0) or j.min()<0 or j.max()>=len(theta) or np.any(w<=0)):
-        raise ValueError('Invalid neighbors')
-    ptr = np.r_[0,np.bincount(i).cumsum()]
-    if np.any(np.diff(ptr)==0):
-        raise ValueError('Missing query')
+    theta, x, _, j, w, ptr = _prediction_inputs(theta, q)
     kernel = _weber(os.environ['MTPL_WEBER_LIB'])
     out = np.empty(len(x))
     arr = np.ascontiguousarray

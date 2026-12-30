@@ -1,5 +1,22 @@
 # Experiments
 
+## Quick navigation
+
+- [Computer](ratings19.md) compares a fully independent baseline, shared models and the effect of refitting.
+- [RF1](river19.md) separates interpolation from gap-separated evaluation.
+- [Synthetic tasks](structure19.md) compares group recovery and prediction under linear and curved boundaries.
+- [Optuna](TUNING.md) describes the two solver backends, warm-up schedules and checkpoint reuse.
+- [Experiment index through v18](EXPERIMENTS.md) includes earlier datasets, ablations and benchmarks.
+
+Run `python bench/verify.py` for checks without datasets. Use `--native` on Linux to build temporary C++ kernels. For a directory containing the four v19 results subdirectories (`computer`, `rf`, `structure`, `tuning`), run from the repository root with the pinned [dependencies](requirements.txt).
+
+~~~sh
+python bench/verify.py --audit /path/to/results
+python bench/verify.py --native --replay /path/to/results
+~~~
+
+The offline audit reads recorded trials and scores and recomputes selection checks and summaries. Replay additionally refits first seeds and needs the original [data cache](DATASETS.md) and numerical environment. Keep raw data and generated output outside source control.
+
 For the additional solvers, improved warm starts, paired ablations and second set of splits, see [matched and fresh comparisons](REFINEMENT.md).
 
 Run commands from the repository root. The two MATLAB functions are the main implementations. The repeated holdouts use a separate vectorized Python implementation of the same two objectives with a short alternating gradient solver. Its iterates and initial values can differ from MATLAB. Training-only centering introduces an unpenalized task offset in the main Python runs.
