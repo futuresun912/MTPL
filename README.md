@@ -44,6 +44,19 @@ The Python studies extend the published algorithms. Use the [data guide](bench/D
 
 ### Current experiments
 
+The v17 studies are optional extensions. Use the [Computer continuation](bench/sharing17.md) with `adaptive=False, controls=False` to keep the v16 calibration and skip the extra sharing search. For RF1, the [guarded predictor](bench/river17.md) needs the current gauge readings alongside the standardized queries. Both MATLAB solvers keep their original interfaces.
+
+| Study | Methods | Matched comparison |
+|---|---|---|
+| [Task sharing and continuation](bench/sharing17.md) | MTPL and MMTPL | Start joint and local updates at identical effective coefficients on Computer. MMTPL joint lowered RMSE on 19/20 splits and 17/20 in a fixed-penalty follow-up. The gain was small. The additional task-edge tuning showed no clear advantage. |
+| [Local prediction shrinkage](bench/river17.md) | MMTPL | On 40 follow-up random RF1 splits, guarded adaptation lowered RMSE, NMSE and MAE versus v16. Removing the guard exposed rare, large NMSE failures. The matched local predictor was nearly tied. |
+| [Group recovery and test error](bench/structure17.md) | MMTPL | Select the exponent, strength and checkpoint on validation data. The compact rule improved synthetic group recovery, with mixed prediction results. See the rotated-boundary and direct-tree controls. |
+| [Exact neighbor search](bench/speed17.md) | MTPL and MMTPL | Optional native search sped up graph and query preparation by 1.97–2.15× and the measured validation workflows by 1.03–1.17×. Ties, objectives, predictions and choices were preserved in the tests. |
+
+### Previous experiments
+
+Use commit `c2f061ab00198254e04669a458788e180035e1d9` for the v16 baseline.
+
 | Study | Methods | Result and scope |
 |---|---|---|
 | [Faster geometric median prediction](bench/speed16.md) | MTPL and MMTPL | The native SARCOS and RF1 workloads matched all 92,800 validation predictions byte for byte. Prediction sped up by 1.43–2.30×. The timed grids including fitting sped up by 1.01–1.20×. |
