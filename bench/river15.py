@@ -9,7 +9,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 from fast_models import fit, metrics, native_predict, parameters, start
-from half_pair import prepare
+from half_pair import prepare, score as validation_rmse
 from power8 import first_edges
 from power11 import RATES, STRENGTHS, settings
 from power14 import (KEYS, POWERS, check, choose_start, data, evaluate, history, queries, read,
@@ -186,7 +186,7 @@ def train(g, val, truth, means, *, anchored=False, guard=False):
             cfg = replace(base, fusion=strength*energy/norm, outer=3)
             theta, loss = fit(graph, cfg, initial_pair=pair, rate=RATES['RF1'])
             candidates.append(theta)
-            scores.append(evaluate(theta, query, means, truth)['rmse'])
+            scores.append(validation_rmse(theta, query, means, truth))
             histories.append(sequence(loss))
         best = int(np.argmin(scores))
         models[graph.p, 'joint'] = candidates[best]

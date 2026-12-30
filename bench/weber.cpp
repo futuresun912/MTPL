@@ -87,18 +87,23 @@ void last_only(const Query& q, double& z, int remaining) {
     }
 }
 
-void solve(const Query& q, double* z, double* force) {
+// Check once, including for queries routed through the batch dispatcher.
+bool same_slopes(const Query& q) {
+    for (index_t j=1; j<q.count; ++j)
+        if (std::memcmp(q.row(0),q.row(j),(q.d-1)*sizeof(double))) return false;
+    return true;
+}
+
+void solve(const Query& q, double* z, double* force, bool equal) {
     std::fill_n(z,q.d,0.);
     const auto width=(q.d-1)*sizeof(double);
-    bool equal=true, constant=true;
+    bool constant=true;
     double sum=0.;
     for (index_t j=0; j<q.count; ++j) {
         sum+=q.w[j];
         const double *v=q.row(j);
-        if (equal && j>0) {
-            equal=!std::memcmp(v,q.row(0),width);
+        if (equal && j>0)
             constant=constant && v[q.d-1]==q.row(0)[q.d-1];
-        }
         for (index_t k=0;k<q.d;++k) z[k]+=q.w[j]*v[k];
     }
     for (index_t k=0;k<q.d;++k) z[k]/=sum;
@@ -206,24 +211,17 @@ void batch(index_t n,const double* theta, const double* x,const index_t* ptr,
     Query group[4];
     index_t owners[4]; int used=0;
     double z[D],force[D];
-    auto single=[&](const Query& q,index_t i) {
+    auto single=[&](const Query& q,index_t i,bool equal) {
         out[i]=0.;
         if (q.count==0) return;
-        solve(q,z,force);
+        solve(q,z,force,equal);
         for (int k=0;k<D;++k) out[i]+=x[i*D+k]*z[k];
     };
     for (index_t i=0;i<n;++i) {
         Query q{D,ptr[i+1]-ptr[i],theta,idx+ptr[i],w+ptr[i]};
-        bool parallel=false;
-        if (q.count==5) {
-            for (int j=1;j<5;++j)
-                if (std::memcmp(q.row(0),q.row(j),(D-1)*sizeof(double))) {
-                    parallel=true;
-                    break;
-                }
-        }
-        if (!parallel) {
-            single(q,i);
+        const bool equal=same_slopes(q);
+        if (q.count!=5 || equal) {
+            single(q,i,equal);
             continue;
         }
         group[used]=q;
@@ -233,7 +231,7 @@ void batch(index_t n,const double* theta, const double* x,const index_t* ptr,
             used=0;
         }
     }
-    for (int r=0;r<used;++r) single(group[r],owners[r]);
+    for (int r=0;r<used;++r) single(group[r],owners[r],false);
 }
 } // namespace
 #endif
@@ -245,6 +243,8 @@ extern "C" void weber(index_t n, index_t d, const double *theta, const double *x
     if (n>=4 && __builtin_cpu_supports("avx")) {
         if (d==14) return batch<14>(n,theta,x,ptr,idx,w,out);
         if (d==17) return batch<17>(n,theta,x,ptr,idx,w,out);
+        if (d==22) return batch<22>(n,theta,x,ptr,idx,w,out); // SARCOS
+        if (d==65) return batch<65>(n,theta,x,ptr,idx,w,out); // RF1
     }
 #endif
     std::vector<double> z(d), force(d);
@@ -252,7 +252,7 @@ extern "C" void weber(index_t n, index_t d, const double *theta, const double *x
         out[i]=0.;
         if (!d || ptr[i+1]==ptr[i]) continue;
         const Query q{d,ptr[i+1]-ptr[i],theta,idx+ptr[i],w+ptr[i]};
-        solve(q,z.data(),force.data());
+        solve(q,z.data(),force.data(),same_slopes(q));
         for (index_t k=0;k<d;++k) out[i]+=x[i*d+k]*z[k];
     }
 }

@@ -12,6 +12,7 @@ import power13_audit as prior_audit
 from audit_half import group
 from audit_tuning import check, read
 from fast_models import fit, native_predict, objective, parameters, queries
+from half_pair import score as validation_rmse
 from power11 import (KEYS, NAMES, POWERS, RATES, SIZES, STRENGTHS, candidates, correct,
                      data, differences, direction, evaluate, guarded, profiles, projected,
                      river_start, split, tangent_start)
@@ -77,7 +78,8 @@ def train(g, val, truth, means, name, *, short_only=False, conservative=False):
     start = parameters(g, a, b)
 
     def cost(theta):
-        return evaluate(theta, q, means, truth)['rmse']
+        # A contiguous window can have constant tasks. RMSE remains defined.
+        return validation_rmse(theta, q, means, truth)
 
     raw = cost(start)  # NumPy stops jointly across all queries.
     energy, dist = g.y@g.y, g.dist(b)
