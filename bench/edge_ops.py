@@ -1,6 +1,38 @@
 """Optional O(E) working space for graph distances and matrix products."""
 import ctypes as ct
+from functools import lru_cache
 import numpy as np
+
+
+@lru_cache(maxsize=8)
+def _nearest(path):
+    fn = getattr(ct.CDLL(str(path)), 'mtpl_nearest5', None)
+    if fn is None:
+        return None
+    integers = np.ctypeslib.ndpointer(np.int64, flags='C_CONTIGUOUS')
+    doubles = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
+    fn.argtypes = [ct.c_int64]*5 + [doubles]*3 + [integers]*2 + [doubles]
+    fn.restype = ct.c_int64
+    return fn
+
+
+def nearest5(path, x, query, self_query):
+    """Return None on unsupported inputs, old libraries or large tie sets."""
+    fn = _nearest(path)
+    if (fn is None or not isinstance(x, np.ndarray) or not isinstance(query, np.ndarray)
+            or x.ndim != 2 or query.ndim != 2 or x.shape[1] != query.shape[1]
+            or x.dtype != np.float64 or query.dtype != np.float64
+            or not np.isfinite(x).all() or not np.isfinite(query).all()):
+        return None
+    n, d = x.shape
+    cap = 8*len(query)
+    i, j = np.empty((2, cap), dtype=np.int64)
+    values = np.empty(cap)
+    count = fn(n, d, len(query), int(self_query), cap, np.ascontiguousarray(x.T),
+               np.ascontiguousarray(query), np.empty(n), i, j, values)
+    if count < 0:
+        return None
+    return i[:count], j[:count], np.sqrt(values[:count])
 
 
 class Edges:

@@ -28,6 +28,13 @@ def neighbors(x, query, k=5, self_query=False):
     k = min(k, len(x) - int(self_query))
     if k < 1:
         raise ValueError('Insufficient training observations')
+    if k == 5 and len(x) >= 128 and len(query) >= 24:
+        path = os.environ.get('MTPL_EDGE_LIB')
+        if path:
+            from edge_ops import nearest5
+            packed = nearest5(path, x, query, self_query)
+            if packed is not None:
+                return packed
     for start in range(0, len(query), 384):
         z = query[start:start+384]
         dist = cdist(z, x, 'sqeuclidean')

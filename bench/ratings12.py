@@ -131,7 +131,7 @@ def features(f, theta, setup, q=None):
     return np.stack(np.broadcast_arrays(*terms), axis=-1), q
 
 
-def inner(x, y, method, held, *, catalogue=None):
+def inner(x, y, method, held, *, catalogue=None, probe=None):
     """Mask the same positions of each student's permuted training block."""
     keep = np.ones(x.shape[1], bool)
     keep[held] = False
@@ -146,7 +146,9 @@ def inner(x, y, method, held, *, catalogue=None):
         subset = z, used, count, weights
     f = prepare(method, list(x[:, keep]), list(y[:, keep]), None, catalogue=subset)
     # A single fixed profile for all inner fits, independent of validation.
-    pair = original(f, candidates(method)[1])[1]
+    _, pair, cfg, _, _ = original(f, candidates(method)[1])
+    if probe is not None:
+        probe(f, pair, cfg, held)
     g = f.g
     theta = parameters(g, *pair)
     if os.environ.get('MTPL_WEBER_LIB'):
@@ -178,15 +180,21 @@ def inner(x, y, method, held, *, catalogue=None):
     return terms[idx], y[:, held]-f.study.mu[:, None]-setup[1][idx]
 
 
-def learn(f, *, folds=4):
+def learn(f, *, folds=4, return_rows=False, probe=None):
     """Pool masked training residuals. Four fits by default, two for a smaller budget."""
     if folds not in (2, 4) or not isinstance(folds, (int, np.integer)):
         raise ValueError('Choose two or four calibration folds')
     x, y = f.g.x.reshape(f.g.T, -1, f.g.d), np.stack(f.study.y)
     catalogue = designs(f.g, f.fields)
-    rows = [inner(x, y, f.g.method, held, catalogue=catalogue)
+    rows = [inner(x, y, f.g.method, held, catalogue=catalogue, probe=probe)
             for held in np.array_split(np.arange(x.shape[1]), folds)]
     terms, residual = (np.concatenate(block, axis=1) for block in zip(*rows, strict=True))
+    beta = calibrate(terms, residual)
+    return (beta, terms, residual) if return_rows else beta
+
+
+def calibrate(terms, residual):
+    """Fit the common ridge map to out-of-fold covariates and errors."""
     weights = (1.+residual.std(axis=1))**(-.5)
     design = (terms*weights[:, None, None]).reshape(-1, terms.shape[-1])
     target = (residual*weights[:, None]).ravel()
@@ -212,12 +220,12 @@ def direction(g, pair, ridge, residual):
     return da, db
 
 
-def models(f, p, beta, *, full_only=False, capture=None):
+def models(f, p, beta, *, full_only=False, capture=None, state=None):
     """Evaluate both corrections at identical fitted factors."""
-    return _models(f, p, beta, ('full',) if full_only else ARMS, capture)
+    return _models(f, p, beta, ('full',) if full_only else ARMS, capture, state)
 
 
-def _models(f, p, beta, arms, capture=None):
+def _models(f, p, beta, arms, capture=None, state=None):
     """During refit, only compute the corrections selected for this profile."""
     g = f.g
     _, pair, cfg, bound, last = original(f, p)
@@ -242,6 +250,9 @@ def _models(f, p, beta, arms, capture=None):
             blend = .75 if g.method == 'MTPL' else .875
             joint = tuple(blend*a+.5*b for a, b in zip(prior, cross, strict=True))
             out['full'] = record(*update(g, pair, joint, cfg, bound, last))
+            if state is not None:
+                state.update(pair=pair, cfg=cfg, setup=setup, terms=terms,
+                             correction=joint, bound=bound, last=last)
     return out
 
 

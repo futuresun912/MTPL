@@ -2,6 +2,7 @@
 // include both orientations. Optimizer and line search stay in Python.
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 using I = std::int64_t;
 
@@ -91,4 +92,67 @@ extern "C" int edge_product(I n, I d, I m, const I *i, const I *j,
         }
     }
     return 0;
+}
+
+// Exact batched neighbors. Training rows are packed feature-major, query
+// rows sample-major. Each SIMD lane sums its features in the scalar order.
+namespace {
+#if defined(__GNUC__) && __GNUC__ >= 10 && defined(__x86_64__) && defined(__GLIBC__) && !defined(MTPL_SCALAR_EDGES)
+__attribute__((target_clones("avx2","default")))
+#endif
+void squared_row(I n, I d, const double* xt, const double* q, double* dist) {
+    constexpr I B=32;
+    I j=0;
+    for (; j+B<=n; j+=B) {
+        double sum[B]={};
+        for (I k=0; k<d; ++k) {
+            const double* col=xt+k*n+j;
+            for (I p=0; p<B; ++p) {
+                const double a=q[k]-col[p];
+                sum[p]+=a*a;
+            }
+        }
+        for (I p=0; p<B; ++p) dist[j+p]=sum[p];
+    }
+    for (; j<n; ++j) {
+        double v=0.;
+        for (I k=0; k<d; ++k) {
+            const double a=q[k]-xt[k*n+j];
+            v+=a*a;
+        }
+        dist[j]=v;
+    }
+}
+} // namespace
+
+// Return -1 to request the existing SciPy path on large tie expansions.
+extern "C" I mtpl_nearest5(I n, I d, I m, I self, I cap, const double* xt,
+                            const double* q, double* dist, I* i, I* j, double* out) {
+    const double inf=std::numeric_limits<double>::infinity();
+    if (n<5 || m<1 || d<1 || (self && (n!=m || n<6))) return -1;
+    I used=0;
+    for (I r=0; r<m; ++r) {
+        squared_row(n,d,xt,q+r*d,dist);
+        if (self) dist[r]=inf;
+        // Only the fifth order statistic determines membership. Scan
+        // the unsorted distances again to retain ties in source order.
+        double best[5]={inf,inf,inf,inf,inf};
+        for (I k=0; k<n; ++k) {
+            const double v=dist[k];
+            if (v>=best[4]) continue;
+            I h=4;
+            for (; h>0 && v<best[h-1]; --h) best[h]=best[h-1];
+            best[h]=v;
+        }
+        const double threshold=best[4]*(1.+2.e-14);
+        if (!std::isfinite(threshold)) return -1;
+        for (I k=0; k<n; ++k) {
+            if (dist[k]>threshold) continue;
+            if (used>=cap) return -1;
+            i[used]=r;
+            j[used]=k;
+            out[used++]=dist[k];
+        }
+    }
+    return used;
 }
