@@ -44,6 +44,26 @@ The Python studies extend the published algorithms. Use the [data guide](bench/D
 
 ### Current experiments
 
+Use commit `049b0bd38ff4e7a76db6c9b09ca6c4942a2cd38a` for the v17 baseline. The v18 studies separate changes to the factorization, training path and neighbor lookup. The two MATLAB interfaces above remain unchanged.
+
+| Study | Where to start | Main finding |
+|---|---|---|
+| [Task and local loadings](bench/centering18.md) | `centering18.recenter` and `ratings18.train` | Conditional centering lowered the v17 MMTPL objective by 9.11% on Computer at fixed predictions. Further joint updates beat matched local RMSE on 18/20 splits. The step size explained most of the change from v17. |
+| [Small training sets](bench/half18.md) | `half18.train` | Compare a 1 → 0.75 → 0.5 continuation with fixed powers, using the same warm pair and update budget. The path beat fixed 0.5 on RMSE in 52/80 comparisons and fixed 1 in 31/80. Most gains over v15 came from initialization. |
+| [Rotated partitions](bench/structure18.md) | `structure18.fit` and `structure18.predict` | On rotated synthetic groups with a high-variance distractor, the mean adjusted Rand index rose from 0.600 to 0.987. Changing neighbor lookup accounted for most of the RMSE reduction. Direct tree routing remained competitive. |
+| [Warm-start efficiency](bench/speed18.md) | `refine.Fold` | Distance reuse accelerated the sampled MTPL SARCOS grid by 1.19×, with essentially unchanged MMTPL time. The cache has a 32 MiB payload limit per fold. Set `distance_bytes=0` to disable it. |
+
+For a data-free check, run the scripts below from the repository root with the [Python dependencies](bench/SLOPES.md), including scikit-learn for the partition experiment.
+
+~~~sh
+python bench/ratings18.py --check
+python bench/half18.py --check
+python bench/structure18.py --check
+python bench/speed18.py --check
+~~~
+
+### v17 comparisons
+
 The v17 studies are optional extensions. Use the [Computer continuation](bench/sharing17.md) with `adaptive=False, controls=False` to keep the v16 calibration and skip the extra sharing search. For RF1, the [guarded predictor](bench/river17.md) needs the current gauge readings alongside the standardized queries. Both MATLAB solvers keep their original interfaces.
 
 | Study | Methods | Matched comparison |
